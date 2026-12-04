@@ -4,24 +4,31 @@ Trained runs: read run_dir/metrics.jsonl, use only each record's val object,
 select val.<intent/reasoning metric>_best for the six pairwise metrics per field,
 and use val.intent_bleu / val.reasoning_bleu as logged. The *_best values already
 are per-sample best-reference scores averaged over unique validation inputs.
-For the main intent/reasoning figure, choose one epoch per supervised run
-by the LOWEST saved val.response_loss,
-matching train.py's best-checkpoint rule; ties choose the earlier epoch.
---selection-metric loss selects lowest total validation loss instead. Explicit
-metric choices (including sum/scaled_mean) still select the highest score.
+For the main intent/reasoning figure, choose one epoch per supervised run via
+--epoch-selection-criteria: last (final trained epoch), lowest_response_loss
+(default; lowest val.response_loss), lowest_overall_loss (lowest val.loss), or
+highest_metric (highest sum of saved intent/reasoning metric values). Ties on
+loss criteria choose the earlier epoch; highest_metric ties choose the later
+epoch. --selection-metric remains an advanced override for non-loss score
+metrics (sum/scaled_mean/explicit scores).
 Zero-shot baselines: read first_val_responses.json (or its legacy filename)
-separately from single-run-dir and hierarchical-run-dir. Use each file's stored
-per-reference scores: group by video/gesture, take each metric's maximum over
-references, then average equally over samples. Neither baseline substitutes for
-the other. Plotted order: single zero shot, hierarchical zero shot, single
-supervised, then optional Hierarchical prompt (RGB, supervised) and
-Hierarchical prompt (pose, supervised) when those run dirs are provided.
+from single-run-dir and from hierarchical-rgb-run-dir (or an explicit
+--hierarchical-zero-shot-json). Use each file's stored per-reference scores:
+group by video/gesture, take each metric's maximum over references, then
+average equally over samples. Neither baseline substitutes for the other.
+Plotted order: single zero shot, hierarchical zero shot, single supervised,
+then optional Hierarchical prompt (RGB, supervised) and Hierarchical prompt
+(pose, supervised) when those run dirs are provided. Pass --zero-shot-off to
+omit zero-shot bars from the main and gesture figures, and to use shorter
+legend names (Single prompt; Hierarchical prompt (RGB frames);
+Hierarchical prompt (Motion encodings)).
 Gesture-description / gesture-meaning figures compare the RGB zero-shot baseline
 and available RGB/pose supervised runs (pairwise metrics panel + BLEU panel each).
 The description figure uses one shared epoch for all supervised runs: the
 minimum of each run's last trained epoch. The meaning figure selects each
-supervised run by lowest overall val.response_loss. The main intent/reasoning
-figure is unchanged and still selects by overall val.response_loss.
+supervised run by lowest overall val.response_loss. When RGB/pose runs are
+present, a separate curves figure plots per-epoch gesture description CE,
+ROUGE-1, and METEOR for those hierarchical runs.
 No metric computation or neural scorer/model loading occurs. No epoch response
 JSONL or metrics.py is read. Missing saved metrics cause explicit errors; the
 script never substitutes losses or *_mean values for plotted metrics, and never
@@ -34,11 +41,9 @@ aligned to the requested best-reference aggregation.
 Example from intent_generation/:
   python result_analysis/performance_comparison.py \\
       --single-run-dir runs/single \\
-      --hierarchical-run-dir runs/hierarchical \\
-      --hierarchical-rgb-run-dir runs/hierarchical_v5 \\
+      --hierarchical-rgb-run-dir runs/hierarchical_rgb_v2 \\
       --hierarchical-pose-run-dir runs/hierarchical_pose
-Relative run paths are resolved under this project root when needed, so both
-runs/hierarchical and ../runs/hierarchical work from intent_generation/.
+Relative run paths are resolved under this project root when needed.
 Exports PNG figures only. No CSV, JSON, PDF or SVG outputs are generated.
 """
 from __future__ import annotations
@@ -56,7 +61,6 @@ import numpy as np
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 RUNS_ROOT = PROJECT_ROOT / 'runs'
 SINGLE_RUN_DIR = RUNS_ROOT / 'single'
-HIERARCHICAL_RUN_DIR = RUNS_ROOT / 'hierarchical'
 OUTPUT = Path(__file__).resolve().parent / 'performance_comparison.png'
 def resolve_from_project(path: Path) -> Path:
     """Resolve relative paths against cwd, then intent_generation/, then runs/."""
@@ -142,6 +146,15 @@ CORE_REQUIRED_KEYS = tuple(key for key in LABELS if key not in BLEURT_KEYS)
 GESTURE_REQUIRED_KEYS = tuple(key for key in GESTURE_LABELS if key not in BLEURT_KEYS)
 LOSS_SELECTION_FIELDS = ('response_loss', 'loss')
 DEFAULT_SELECTION_METRIC = 'response_loss'
+EPOCH_SELECTION_CRITERIA = (
+    'last', 'lowest_response_loss', 'lowest_overall_loss', 'highest_metric',
+)
+DEFAULT_EPOCH_SELECTION_CRITERIA = 'lowest_response_loss'
+EPOCH_SELECTION_TO_METRIC = {
+    'lowest_response_loss': 'response_loss',
+    'lowest_overall_loss': 'loss',
+    'highest_metric': 'sum',
+}
 CORE_SERIES_LABELS = (
     'Single prompt (zero shot)',
     'Hierarchical prompt (zero shot)',
@@ -150,6 +163,12 @@ CORE_SERIES_LABELS = (
 RGB_SERIES_LABEL = 'Hierarchical prompt (RGB, supervised)'
 POSE_SERIES_LABEL = 'Hierarchical prompt (pose, supervised)'
 GESTURE_ZERO_SHOT_LABEL = 'Hierarchical (RGB, zero shot)'
+# Shorter legend names used when --zero-shot-off omits the baseline bars.
+ZERO_SHOT_OFF_LABELS = {
+    CORE_SERIES_LABELS[2]: 'Single prompt',
+    RGB_SERIES_LABEL: 'Hierarchical prompt (RGB frames)',
+    POSE_SERIES_LABEL: 'Hierarchical prompt (Motion encodings)',
+}
 COLORS = {
     CORE_SERIES_LABELS[0]: '#B8B6B3',
     CORE_SERIES_LABELS[1]: '#C3B2D0',
@@ -157,9 +176,21 @@ COLORS = {
     RGB_SERIES_LABEL: '#D8B5BE',
     POSE_SERIES_LABEL: '#B7C9A4',
     GESTURE_ZERO_SHOT_LABEL: '#C3B2D0',
+    ZERO_SHOT_OFF_LABELS[CORE_SERIES_LABELS[2]]: '#A8BECC',
+    ZERO_SHOT_OFF_LABELS[RGB_SERIES_LABEL]: '#D8B5BE',
+    ZERO_SHOT_OFF_LABELS[POSE_SERIES_LABEL]: '#B7C9A4',
 }
+
+
+def series_display_name(name: str, zero_shot_off: bool) -> str:
+    """Legend / bar label; shorter names when zero-shot baselines are omitted."""
+    if not zero_shot_off:
+        return name
+    return ZERO_SHOT_OFF_LABELS.get(name, name)
 BLEU_NOTE = ('BLEU uses different saved aggregations: zero-shot runs = mean best-reference sentence BLEU; '
              'trained runs = logged corpus BLEU. These BLEU values are not directly comparable.')
+# Overridden by --show-inference-time in main().
+SHOW_INFERENCE_TIME = False
 @dataclass
 class EpochSummary:
     path: Path
@@ -333,6 +364,44 @@ def last_gesture_epoch(epochs: Sequence[EpochSummary]) -> EpochSummary:
     return max(epochs, key=lambda item: item.epoch)
 
 
+def resolve_selection_metric(criteria: str, selection_metric: str) -> str:
+    """Map --epoch-selection-criteria onto the metrics.jsonl key used for scoring."""
+    mapped = EPOCH_SELECTION_TO_METRIC.get(criteria)
+    if mapped is not None:
+        return mapped
+    return selection_metric
+
+
+def select_supervised_epoch(
+    summaries: Sequence[EpochSummary],
+    *,
+    criteria: str,
+    selection_metric: str,
+) -> EpochSummary:
+    """Pick one supervised epoch for the main bars."""
+    if not summaries:
+        raise ValueError('No trained epochs available for supervised selection')
+    if criteria == 'last':
+        return last_gesture_epoch(summaries)
+    if selection_metric in LOSS_SELECTION_FIELDS:
+        return min(summaries, key=lambda item: (item.selection_score, item.epoch))
+    return max(summaries, key=lambda item: (item.selection_score, -item.epoch))
+
+
+def epoch_selection_note(criteria: str, selection_metric: str) -> str:
+    if criteria == 'last':
+        return 'Last trained epoch per supervised run'
+    if criteria == 'lowest_overall_loss':
+        return 'Lowest validation overall loss per supervised run'
+    if criteria == 'lowest_response_loss':
+        return 'Lowest validation response loss per supervised run'
+    if criteria == 'highest_metric':
+        return 'Highest sum of intent/reasoning metrics per supervised run'
+    if selection_metric in LOSS_SELECTION_FIELDS:
+        return f'Lowest validation {selection_metric.replace("_", " ")} per supervised run'
+    return f'Highest {selection_metric} per supervised run'
+
+
 def epoch_by_number(epochs: Sequence[EpochSummary], epoch: int) -> EpochSummary:
     """Return the summary for an exact epoch index."""
     for item in epochs:
@@ -420,7 +489,7 @@ def baseline_metrics(path: Path, *, selection_metric: str = DEFAULT_SELECTION_ME
     return EpochSummary(path, 0, means, len(grouped), len(rows), selection_score)
 STYLE = {
     'font.family': 'DejaVu Sans',
-    'font.size': 10,
+    'font.size': 12,
     'text.color': '#30343B',
     'axes.labelcolor': '#484D55',
     'xtick.color': '#484D55',
@@ -462,9 +531,9 @@ def grouped_bars(ax, labels: list[str], series: Sequence[tuple[str, Sequence[flo
     pad = max(0.7, len(series) * step / 2 + width)
     ax.set_xlim(min(positions) - pad, max(positions) + pad)
     ax.set_xticks(positions, labels)
-    ax.tick_params(axis='x', length=0, pad=8, labelsize=10)
-    ax.tick_params(axis='y', length=0, pad=7, labelsize=9)
-    ax.set_ylabel(ylabel, labelpad=10, fontsize=10)
+    ax.tick_params(axis='x', length=0, pad=8, labelsize=12)
+    ax.tick_params(axis='y', length=0, pad=7, labelsize=12)
+    ax.set_ylabel(ylabel, labelpad=10, fontsize=12)
     ax.set_title(title, loc='left', pad=title_pad, fontsize=12, fontweight='semibold')
     ax.set_axisbelow(True)
     ax.grid(axis='y', color='#E6E8EB', linewidth=0.65)
@@ -472,26 +541,28 @@ def grouped_bars(ax, labels: list[str], series: Sequence[tuple[str, Sequence[flo
         ax.spines[side].set_visible(False)
     ax.spines['bottom'].set_color('#B8BDC4')
     _ = span  # retained for layout clarity
-def _legend_column_order(names: Sequence[str]) -> list[str]:
-    """Matplotlib fills multi-column legends by column; keep rows left-to-right."""
-    if len(names) <= 3:
+def _legend_row_major(names: Sequence[str], ncol: int) -> list[str]:
+    """Reorder for matplotlib's column-major fill so rows read left→right in series order."""
+    n = len(names)
+    if ncol <= 1 or n <= ncol:
         return list(names)
-    # Prefer two columns: fill row-wise visually by reordering for column-major fill.
-    rows = 2
-    cols = math.ceil(len(names) / rows)
+    rows = math.ceil(n / ncol)
     ordered = []
-    for row in range(rows):
-        for col in range(cols):
-            index = col * rows + row
-            if index < len(names):
+    for col in range(ncol):
+        for row in range(rows):
+            index = row * ncol + col
+            if index < n:
                 ordered.append(names[index])
     return ordered
+
+
 def build_figure(series: Sequence[tuple[str, Mapping[str, float | None]]],
                  *, show_values: bool = True, selection_metric: str = DEFAULT_SELECTION_METRIC,
-    plot_keys: list[str] | None = None):
+    plot_keys: list[str] | None = None,
+    epoch_selection_criteria: str = DEFAULT_EPOCH_SELECTION_CRITERIA):
     """Return the multi-series intent/reasoning figure without modifying metric values."""
-    if len(series) < 3:
-        raise ValueError('Need the three core series to build the main figure')
+    if not series:
+        raise ValueError('Need at least one series to build the main figure')
     metric_maps = [metrics for _, metrics in series]
     active = plot_keys if plot_keys is not None else plottable_metric_keys(*metric_maps)
     intent_keys = [key for key in active if key.startswith('intent_') and not key.endswith('_bleu')]
@@ -502,23 +573,21 @@ def build_figure(series: Sequence[tuple[str, Mapping[str, float | None]]],
     names = [name for name, _ in series]
     with plt.rc_context(STYLE):
         width = 9.4 if len(series) <= 4 else 10.6
-        figure, axes = plt.subplots(3, 1, figsize=(width, 9.6),
+        # Vertical legend sits under the title; leave room so it does not cover panel (a).
+        legend_top = 0.947
+        axes_top = max(0.62, legend_top - 0.038 * len(names) - 0.04)
+        figure, axes = plt.subplots(3, 1, figsize=(width, 9.6 + 0.22 * max(0, len(names) - 3)),
         gridspec_kw={'height_ratios': [1, 1, 0.62]})
         figure.subplots_adjust(left=0.095, right=0.985, bottom=0.075,
-        top=0.825, hspace=0.46)
+        top=axes_top, hspace=0.46)
         figure.suptitle('Validation performance across prompting and training strategies',
         x=0.080, y=0.978, ha='left', fontsize=12.5, fontweight='semibold')
-        selection_note = (f'Lowest validation {selection_metric.replace("_", " ")} per supervised run'
-        if selection_metric in LOSS_SELECTION_FIELDS
-        else f'Highest {selection_metric} per supervised run')
-        figure.text(0.080, 0.944, 'Saved best-reference averages | ' + selection_note,
-        fontsize=9, color='#737982')
-        legend_names = _legend_column_order(names)
-        handles = [Patch(facecolor=COLORS[name], edgecolor='none', label=name) for name in legend_names]
-        ncol = 2 if len(names) <= 4 else 3
-        figure.legend(handles=handles, loc='upper left', bbox_to_anchor=(0.075, 0.916),
-        ncol=ncol, frameon=False, fontsize=8, handlelength=1.6,
-        handleheight=0.85, columnspacing=2.0, borderaxespad=0)
+        selection_note = epoch_selection_note(epoch_selection_criteria, selection_metric)
+        handles = [Patch(facecolor=COLORS[name], edgecolor='none', label=name) for name in names]
+        # Title at y=0.978; keep half the previous title–legend gap (was 0.062 → 0.031).
+        figure.legend(handles=handles, loc='upper left', bbox_to_anchor=(0.075, legend_top),
+        ncol=1, frameon=False, fontsize=12, handlelength=1.6,
+        handleheight=0.85, labelspacing=0.55, borderaxespad=0)
         for ax, keys, title, prefix, ylabel, bleu in (
             (axes[0], intent_keys, '(a) Communicative intent', 'Intent ', 'Mean score', False),
             (axes[1], reasoning_keys, '(b) Reasoning', 'Reasoning ', 'Mean score', False),
@@ -546,8 +615,6 @@ def build_figure(series: Sequence[tuple[str, Mapping[str, float | None]]],
         span = high - low or 1.0
         axes[2].set_ylim(low - 0.15 * span if low < 0 else 0.0, high + 0.23 * span)
         axes[2].yaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3))
-        figure.text(0.080, 0.020, 'Pairwise: best-reference averages. BLEU: zero-shot sentence mean; supervised corpus score.',
-    fontsize=9, color='#737982')
     return figure
 def build_gesture_figure(field: str, series: Sequence[tuple[str, Mapping[str, float | None]]],
                          *, show_values: bool = True, selection_metric: str | None = None):
@@ -594,11 +661,9 @@ def build_gesture_figure(field: str, series: Sequence[tuple[str, Mapping[str, fl
                       ha='left', va='top', fontsize=15, fontweight='semibold')
         handles = [Patch(facecolor=COLORS[name], edgecolor='none', label=name) for name, _ in series]
         legend_ax.legend(handles=handles, loc='upper left', bbox_to_anchor=(0.0, 1.0),
-                         ncol=1, frameon=False, fontsize=9,
+                         ncol=1, frameon=False, fontsize=12,
                          handlelength=1.6, handleheight=0.85,
                          labelspacing=0.55, borderaxespad=0.0)
-        note_ax.text(0.0, 0.70, 'Saved best-reference averages | ' + selection_note,
-                     transform=note_ax.transAxes, ha='left', va='top', fontsize=8.5, color='#737982')
 
         panels = outer[1].subgridspec(2, 1, height_ratios=[1.6, 1.0], hspace=0.42)
         axes = [figure.add_subplot(panels[0]), figure.add_subplot(panels[1])]
@@ -622,8 +687,7 @@ def build_gesture_figure(field: str, series: Sequence[tuple[str, Mapping[str, fl
         axes[1].yaxis.set_major_locator(MaxNLocator(nbins=4, min_n_ticks=3))
         footer_ax = figure.add_subplot(outer[2])
         footer_ax.set_axis_off()
-        footer_ax.text(0.0, 0.0, 'Pairwise: best-reference averages. BLEU: logged corpus score.',
-                       transform=footer_ax.transAxes, ha='left', va='bottom', fontsize=8.5, color='#737982')
+        
     return figure
 def save_figure(figure, output: Path, dpi: int = 300) -> list[Path]:
     """Save a PNG only, including when another extension was supplied."""
@@ -632,6 +696,70 @@ def save_figure(figure, output: Path, dpi: int = 300) -> list[Path]:
     with plt.rc_context(STYLE):
         figure.savefig(output, format='png', dpi=dpi, facecolor='white')
     return [output]
+
+
+def build_gesture_description_curves(
+    runs: Sequence[tuple[str, Sequence[EpochSummary]]],
+    *,
+    loss_key: str = 'gesture_description_ce',
+):
+    """Three panels: description CE, ROUGE-1, and METEOR over epochs for hierarchical runs."""
+    if not runs:
+        raise ValueError('Need at least one hierarchical run for description curves')
+    panels = (
+        ('loss', 'Gesture description CE', loss_key, True),
+        ('rouge1', 'Gesture description ROUGE-1', 'gesture_description_rouge1_f1', False),
+        ('meteor', 'Gesture description METEOR', 'gesture_description_meteor', False),
+    )
+    with plt.rc_context(STYLE):
+        n_runs = len(runs)
+        axes_top = max(0.55, 0.98 - 0.045 * n_runs - 0.06)
+        figure, axes = plt.subplots(
+            1, 3, figsize=(11.2, 3.6 + 0.28 * max(0, n_runs - 1)),
+            gridspec_kw={'wspace': 0.28, 'left': 0.07, 'right': 0.98,
+                         'top': axes_top, 'bottom': 0.16})
+        legend_handles = []
+        for ax, (_panel_id, title, key, is_loss) in zip(axes, panels):
+            for name, epochs in runs:
+                xs, ys = [], []
+                for item in sorted(epochs, key=lambda e: e.epoch):
+                    value = (item.validation_losses.get(key) if is_loss
+                             else item.metrics.get(key))
+                    if value is None:
+                        continue
+                    xs.append(item.epoch)
+                    ys.append(value)
+                if not xs:
+                    raise ValueError(f'{name}: no finite values for {key} across epochs')
+                line, = ax.plot(
+                    xs, ys, color=COLORS[name], linewidth=1.8, marker='o',
+                    markersize=4.5, markerfacecolor='white', markeredgewidth=1.2,
+                    markeredgecolor=COLORS[name], label=name, zorder=3)
+                if ax is axes[0]:
+                    legend_handles.append(line)
+            ax.set_title(title, loc='left', pad=10, fontsize=12, fontweight='semibold')
+            ax.set_xlabel('Epoch', labelpad=8, fontsize=12)
+            ax.set_ylabel('Loss' if is_loss else 'Score', labelpad=8, fontsize=12)
+            ax.xaxis.set_major_locator(MaxNLocator(integer=True, nbins=6, min_n_ticks=3))
+            ax.yaxis.set_major_locator(MaxNLocator(nbins=5, min_n_ticks=3))
+            ax.tick_params(axis='both', length=0, pad=6, labelsize=12)
+            ax.set_axisbelow(True)
+            ax.grid(axis='y', color='#E6E8EB', linewidth=0.65)
+            for side in ('top', 'right'):
+                ax.spines[side].set_visible(False)
+            ax.spines['left'].set_color('#D5D8DC')
+            ax.spines['bottom'].set_color('#D5D8DC')
+            if not is_loss:
+                ymin, ymax = ax.get_ylim()
+                ax.set_ylim(min(0.0, ymin), max(1.0, ymax) if ymax <= 1.05 else ymax)
+        figure.legend(
+            handles=legend_handles, loc='upper left', ncol=1,
+            frameon=False, fontsize=12, bbox_to_anchor=(0.07, 0.98),
+            labelspacing=0.55)
+        figure.suptitle(
+            'Gesture description trajectories (hierarchical runs)',
+            x=0.07, y=0.995, ha='left', fontsize=13, fontweight='semibold')
+    return figure
 
 def baseline_file(run_dir: Path, override: Path | None = None) -> Path:
     """Resolve this run's own zero-shot results; never borrow another run's."""
@@ -644,10 +772,8 @@ def baseline_file(run_dir: Path, override: Path | None = None) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--single-run-dir', type=Path, default=SINGLE_RUN_DIR)
-    parser.add_argument('--hierarchical-run-dir', type=Path, default=HIERARCHICAL_RUN_DIR,
-        help='Hierarchical zero-shot baseline source (first_val_responses.json)')
     parser.add_argument('--hierarchical-rgb-run-dir', type=Path, default=None,
-        help='Optional RGB hierarchical supervised run; adds the fourth bar when set')
+        help='RGB hierarchical run: supervised bars + default hierarchical zero-shot baseline')
     parser.add_argument('--hierarchical-pose-run-dir', type=Path, default=None,
         help='Optional pose hierarchical supervised run; adds the fifth bar when set')
     parser.add_argument('--single-metrics-jsonl', type=Path, help='Default: single-run-dir/metrics.jsonl')
@@ -659,11 +785,17 @@ def main() -> None:
         type=Path, help='Default: single-run-dir/first_val_responses.json')
     parser.add_argument('--hierarchical-zero-shot-json', '--hierarchical-no-training-json', '--no-training-json',
         dest='hierarchical_zero_shot_json', type=Path,
-        help='Default: hierarchical-run-dir/first_val_responses.json; --no-training-json is a legacy alias')
+        help='Default: hierarchical-rgb-run-dir/first_val_responses.json; --no-training-json is a legacy alias')
+    parser.add_argument('--epoch-selection-criteria',
+        choices=EPOCH_SELECTION_CRITERIA,
+        default=DEFAULT_EPOCH_SELECTION_CRITERIA,
+        help='Main-bar supervised epoch: last | lowest_response_loss (default) | '
+             'lowest_overall_loss | highest_metric (max sum of intent/reasoning scores)')
     parser.add_argument('--selection-metric',
         choices=(*LOSS_SELECTION_FIELDS, 'sum', 'scaled_mean', *LABELS, *GESTURE_LABELS),
         default=DEFAULT_SELECTION_METRIC,
-        help='Default: lowest val.response_loss (train.py checkpoint rule); loss selects lowest val.loss; explicit score metrics select highest')
+        help='Advanced override when --epoch-selection-criteria is last; '
+             'named loss/metric criteria ignore this')
     parser.add_argument('--description-loss-key', default='gesture_description_ce',
         help='Saved val loss key minimized separately for the description graph (default: gesture_description_ce)')
     parser.add_argument('--meaning-loss-key', default='gesture_meaning_ce',
@@ -675,52 +807,112 @@ def main() -> None:
     parser.add_argument('--output', type=Path, default=OUTPUT,
         help='PNG output path; any supplied extension is replaced with .png')
     parser.add_argument('--dpi', type=int, default=300)
-    parser.add_argument('--no-values', action='store_true')
+    parser.add_argument(
+        '--values-off', '--no-values',
+        dest='values_off',
+        action='store_true',
+        default=False,
+        help='Do not draw precise metric scores on top of bars (default: show values; '
+             '--no-values is a legacy alias)',
+    )
+    parser.add_argument(
+        '--zero-shot-off',
+        action='store_true',
+        default=False,
+        help='Omit Single prompt (zero shot) and Hierarchical prompt (zero shot) '
+             'from the main figure (default: include them)',
+    )
+    parser.add_argument(
+        '--show-inference-time',
+        action='store_true',
+        default=False,
+        help='Annotate the main figure with average validation inference times '
+             '(default: off)',
+    )
     args = parser.parse_args()
+    global SHOW_INFERENCE_TIME
+    SHOW_INFERENCE_TIME = bool(args.show_inference_time)
     if args.dpi <= 0:
         parser.error('--dpi must be positive')
     if args.hierarchical_rgb_metrics_jsonl is not None and args.hierarchical_rgb_run_dir is None:
         parser.error('--hierarchical-rgb-metrics-jsonl requires --hierarchical-rgb-run-dir')
     if args.hierarchical_pose_metrics_jsonl is not None and args.hierarchical_pose_run_dir is None:
         parser.error('--hierarchical-pose-metrics-jsonl requires --hierarchical-pose-run-dir')
+    if (not args.zero_shot_off
+            and args.hierarchical_rgb_run_dir is None
+            and args.hierarchical_zero_shot_json is None):
+        parser.error('Pass --hierarchical-rgb-run-dir (preferred) or --hierarchical-zero-shot-json '
+                     'for the hierarchical zero-shot baseline (or --zero-shot-off to skip those bars)')
+    criteria = args.epoch_selection_criteria
+    selection_metric = resolve_selection_metric(criteria, args.selection_metric)
     single_dir = resolve_from_project(args.single_run_dir)
-    hierarchical_dir = resolve_from_project(args.hierarchical_run_dir)
-    single_baseline_path = baseline_file(single_dir, args.single_zero_shot_json)
-    hierarchical_baseline_path = baseline_file(hierarchical_dir, args.hierarchical_zero_shot_json)
     single_path = metrics_log_file(single_dir, args.single_metrics_jsonl)
     print('Reading saved metric values only. Metric recomputation and scorer/model loading are disabled.', flush=True)
     print(f'Resolved single run: {single_dir}', flush=True)
-    print(f'Resolved hierarchical zero-shot run: {hierarchical_dir}', flush=True)
-    single_zero_shot = baseline_metrics(single_baseline_path, selection_metric=args.selection_metric)
-    hierarchical_zero_shot = baseline_metrics(hierarchical_baseline_path, selection_metric=args.selection_metric)
-    single, single_epochs = best_metrics_from_log(
-        single_path, selection_metric=args.selection_metric,
+    print(f'Main-bar epoch selection: {criteria} '
+          f'({epoch_selection_note(criteria, selection_metric)})', flush=True)
+    if args.zero_shot_off:
+        print('Zero-shot bars omitted (--zero-shot-off).', flush=True)
+        single_zero_shot = hierarchical_zero_shot = None
+    else:
+        single_baseline_path = baseline_file(single_dir, args.single_zero_shot_json)
+        if args.hierarchical_rgb_run_dir is not None:
+            hierarchical_zero_shot_dir = resolve_from_project(args.hierarchical_rgb_run_dir)
+        else:
+            hierarchical_zero_shot_dir = None
+        hierarchical_baseline_path = baseline_file(
+            hierarchical_zero_shot_dir if hierarchical_zero_shot_dir is not None else single_dir,
+            args.hierarchical_zero_shot_json)
+        if hierarchical_zero_shot_dir is None:
+            hierarchical_zero_shot_dir = hierarchical_baseline_path.parent
+        print(f'Resolved hierarchical zero-shot run: {hierarchical_zero_shot_dir}', flush=True)
+        print(f'Resolved hierarchical zero-shot file: {hierarchical_baseline_path}', flush=True)
+        single_zero_shot = baseline_metrics(single_baseline_path, selection_metric=selection_metric)
+        hierarchical_zero_shot = baseline_metrics(hierarchical_baseline_path, selection_metric=selection_metric)
+    _, single_epochs = best_metrics_from_log(
+        single_path, selection_metric=selection_metric,
         allow_cohort_differences=args.allow_cohort_differences)
-    series_summaries: list[tuple[str, EpochSummary, list[EpochSummary]]] = [
-        (CORE_SERIES_LABELS[0], single_zero_shot, [single_zero_shot]),
-        (CORE_SERIES_LABELS[1], hierarchical_zero_shot, [hierarchical_zero_shot]),
-        (CORE_SERIES_LABELS[2], single, single_epochs),
-    ]
+    single = select_supervised_epoch(
+        single_epochs, criteria=criteria, selection_metric=selection_metric)
+    series_summaries: list[tuple[str, EpochSummary, list[EpochSummary]]] = []
+    if not args.zero_shot_off:
+        series_summaries.extend([
+            (CORE_SERIES_LABELS[0], single_zero_shot, [single_zero_shot]),
+            (CORE_SERIES_LABELS[1], hierarchical_zero_shot, [hierarchical_zero_shot]),
+        ])
+    series_summaries.append((
+        series_display_name(CORE_SERIES_LABELS[2], args.zero_shot_off),
+        single, single_epochs,
+    ))
     rgb = pose = None
     rgb_epochs = pose_epochs = None
+    gesture_loss_keys = (args.description_loss_key, args.meaning_loss_key, 'response_loss', 'loss')
     if args.hierarchical_rgb_run_dir is not None:
         rgb_dir = resolve_from_project(args.hierarchical_rgb_run_dir)
         print(f'Resolved hierarchical RGB run: {rgb_dir}', flush=True)
         rgb_path = metrics_log_file(rgb_dir, args.hierarchical_rgb_metrics_jsonl)
-        rgb, rgb_epochs = best_metrics_from_log(
-            rgb_path, selection_metric=args.selection_metric,
+        _, rgb_epochs = best_metrics_from_log(
+            rgb_path, selection_metric=selection_metric,
             allow_cohort_differences=args.allow_cohort_differences, require_gesture=True,
-            gesture_loss_keys=(args.description_loss_key, args.meaning_loss_key, 'response_loss'))
-        series_summaries.append((RGB_SERIES_LABEL, rgb, rgb_epochs))
+            gesture_loss_keys=gesture_loss_keys)
+        rgb = select_supervised_epoch(
+            rgb_epochs, criteria=criteria, selection_metric=selection_metric)
+        series_summaries.append((
+            series_display_name(RGB_SERIES_LABEL, args.zero_shot_off), rgb, rgb_epochs,
+        ))
     if args.hierarchical_pose_run_dir is not None:
         pose_dir = resolve_from_project(args.hierarchical_pose_run_dir)
         print(f'Resolved hierarchical pose run: {pose_dir}', flush=True)
         pose_path = metrics_log_file(pose_dir, args.hierarchical_pose_metrics_jsonl)
-        pose, pose_epochs = best_metrics_from_log(
-            pose_path, selection_metric=args.selection_metric,
+        _, pose_epochs = best_metrics_from_log(
+            pose_path, selection_metric=selection_metric,
             allow_cohort_differences=args.allow_cohort_differences, require_gesture=True,
-            gesture_loss_keys=(args.description_loss_key, args.meaning_loss_key, 'response_loss'))
-        series_summaries.append((POSE_SERIES_LABEL, pose, pose_epochs))
+            gesture_loss_keys=gesture_loss_keys)
+        pose = select_supervised_epoch(
+            pose_epochs, criteria=criteria, selection_metric=selection_metric)
+        series_summaries.append((
+            series_display_name(POSE_SERIES_LABEL, args.zero_shot_off), pose, pose_epochs,
+        ))
     selected = [item for _, item, _ in series_summaries]
     counts = {item.sample_count for item in selected if item.sample_count is not None}
     if len(counts) > 1 and not args.allow_cohort_differences:
@@ -730,9 +922,12 @@ def main() -> None:
     for name, item, _ in series_summaries:
         if item.epoch == 0:
             continue
+   
         inference = (f'{item.inference_time_avg_sec:.4f}s'
         if item.inference_time_avg_sec is not None else 'n/a')
-        print(f'{name}: epoch={item.epoch:04d}, {args.selection_metric}={item.selection_score:.6f}, '
+        score_note = (f'{selection_metric}={item.selection_score:.6f}'
+                      if item.selection_score is not None else f'criteria={criteria}')
+        print(f'{name}: epoch={item.epoch:04d}, {score_note}, '
               f'avg val inference={inference}')
     print(BLEU_NOTE)
     plot_series = [(name, item.metrics) for name, item, _ in series_summaries]
@@ -749,24 +944,26 @@ def main() -> None:
             value = item.metrics.get(key)
             cells.append(f'{value:40.4f}' if value is not None else f'{"n/a":>40}')
         print(f'{key:<28}' + ''.join(cells))
-    figure = build_figure(plot_series, show_values=not args.no_values,
-        selection_metric=args.selection_metric, plot_keys=active_keys)
+    figure = build_figure(plot_series, show_values=not args.values_off,
+        selection_metric=selection_metric, plot_keys=active_keys,
+        epoch_selection_criteria=criteria)
     def _fmt_inference(seconds: float | None) -> str:
         return f'{seconds:.2f}s' if seconds is not None else 'n/a'
-    supervised_bits = [f'single: {single.epoch}']
-    inference_bits = [f'single: {_fmt_inference(single.inference_time_avg_sec)}']
-    if rgb is not None:
-        supervised_bits.append(f'rgb: {rgb.epoch}')
-        inference_bits.append(f'rgb: {_fmt_inference(rgb.inference_time_avg_sec)}')
-    if pose is not None:
-        supervised_bits.append(f'pose: {pose.epoch}')
-        inference_bits.append(f'pose: {_fmt_inference(pose.inference_time_avg_sec)}')
-    figure.text(
-        0.975, 0.850,
-        'Supervised epochs — ' + ' | '.join(supervised_bits) + '\n'
-        'Avg val inference — ' + ' | '.join(inference_bits),
-        ha='right', va='top', fontsize=8, color='#737982', linespacing=1.35,
-    )
+    if SHOW_INFERENCE_TIME:
+        supervised_bits = [f'single: {single.epoch}']
+        inference_bits = [f'single: {_fmt_inference(single.inference_time_avg_sec)}']
+        if rgb is not None:
+            supervised_bits.append(f'RGB: {rgb.epoch}')
+            inference_bits.append(f'RGB: {_fmt_inference(rgb.inference_time_avg_sec)}')
+        if pose is not None:
+            supervised_bits.append(f'Motion Enc.: {pose.epoch}')
+            inference_bits.append(f'Motion Enc.: {_fmt_inference(pose.inference_time_avg_sec)}')
+        figure.text(
+            0.975, 0.850,
+            # 'Supervised epochs — ' + ' | '.join(supervised_bits) + '\n'
+            'Avg val inference time — ' + ' | '.join(inference_bits) + '\n',
+            ha='right', va='top', fontsize=12, color='#737982', linespacing=1.35,
+        )
     output = args.output.expanduser().with_suffix('.png')
     paths = save_figure(figure, output, dpi=args.dpi)
     plt.close(figure)
@@ -774,13 +971,20 @@ def main() -> None:
     rgb_zero_shot = None
     if rgb is not None:
         rgb_dir = resolve_from_project(args.hierarchical_rgb_run_dir)
-        rgb_zero_shot = baseline_metrics(
-            baseline_file(rgb_dir), selection_metric=args.selection_metric, include_gesture=True)
-        gesture_runs.append((RGB_SERIES_LABEL, rgb_epochs))
+        if not args.zero_shot_off:
+            rgb_zero_shot = baseline_metrics(
+                baseline_file(rgb_dir), selection_metric=args.selection_metric, include_gesture=True)
+        gesture_runs.append((
+            series_display_name(RGB_SERIES_LABEL, args.zero_shot_off), rgb_epochs,
+        ))
     if pose is not None:
-        gesture_runs.append((POSE_SERIES_LABEL, pose_epochs))
+        gesture_runs.append((
+            series_display_name(POSE_SERIES_LABEL, args.zero_shot_off), pose_epochs,
+        ))
     if gesture_runs:
-        if rgb_zero_shot is None:
+        if args.zero_shot_off:
+            print('Gesture zero-shot bars omitted (--zero-shot-off).', flush=True)
+        elif rgb_zero_shot is None:
             print('Hierarchical RGB zero-shot baseline unavailable; '
                   'gesture figures omit that leading bar.', flush=True)
         last_epochs = {
@@ -836,11 +1040,16 @@ def main() -> None:
                     cells.append(f'{value:40.4f}' if value is not None else f'{"n/a":>40}')
                 print(f'{key:<36}' + ''.join(cells))
             gesture_figure = build_gesture_figure(
-                field, shared_series, show_values=not args.no_values,
+                field, shared_series, show_values=not args.values_off,
                 selection_metric=('shared_last_epoch' if use_shared_last_epoch else 'response_loss'))
             gesture_output = output.with_name(f'{output.stem}_{field}.png')
             paths.extend(save_figure(gesture_figure, gesture_output, dpi=args.dpi))
             plt.close(gesture_figure)
+        curves_figure = build_gesture_description_curves(
+            gesture_runs, loss_key=args.description_loss_key)
+        curves_output = output.with_name(f'{output.stem}_gesture_description_curves.png')
+        paths.extend(save_figure(curves_figure, curves_output, dpi=args.dpi))
+        plt.close(curves_figure)
     else:
         print('Skipping gesture description/meaning figures '
               '(pass --hierarchical-rgb-run-dir and/or --hierarchical-pose-run-dir).', flush=True)

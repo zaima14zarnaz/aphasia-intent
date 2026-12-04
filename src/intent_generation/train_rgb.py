@@ -9,8 +9,9 @@ splits, optimizer and generation metrics are retained. Optional supervised terms
 The description extractor also accepts an A1 field for older response packets.
 Only examples with a nonempty generated field AND nonempty ground truth receive
 that auxiliary loss. Missing annotation values are never replaced by pseudo-GT.
-A1 conversation topic and C gesture contribution have no requested annotation
-loss. Generated evidence, never annotation evidence, feeds later prompts.
+A1 conversation topic has no requested annotation loss. Prompt C outputs only
+communicative intent and reasoning. Generated evidence, never annotation
+evidence, feeds later prompts.
 
 Response JSON files include per-reference auxiliary CE/status and aggregate
 reporting is added to metrics.csv. Validation scores BERTScore F1, ROUGE-1/2/L
@@ -59,7 +60,7 @@ PROMPT_FIELDS = {
     'Prompt A1': ('conversation topic',),
     'Prompt A2': ('gesture movement description',),
     'Prompt B': ('gesture meaning',),
-    'Prompt C': ('communicative intent', 'reasoning', 'gesture contribution'),
+    'Prompt C': ('communicative intent', 'reasoning'),
 }
 AUX_FIELDS = {
     'gesture movement description': ('movement_description', 'gesture_description'),
@@ -545,9 +546,18 @@ def generate_packets(vlm, rgb, transcripts, args) -> list[ResponsePacket]:
             batch = vlm._prepare_stage(name, stage_inputs(name, transcripts, packets),
                                        rgb if name == 'Prompt A2' else None)
             check_sequence_length(batch, args, name)
-            ids = vlm.model.generate(**batch.model_inputs, max_new_tokens=args.max_new_tokens,
-                                     do_sample=False, use_cache=True,
-                                     pad_token_id=vlm.processor.tokenizer.pad_token_id)
+            if args.lvlm_model == 'instructblip-7b':  # NEW: image InstructBLIP (not video); multi-frame via helper
+                ids = vlm._generate_instructblip(
+                    **batch.model_inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    do_sample=False,
+                    use_cache=True,
+                    pad_token_id=vlm.processor.tokenizer.pad_token_id,
+                )
+            else:
+                ids = vlm.model.generate(**batch.model_inputs, max_new_tokens=args.max_new_tokens,
+                                         do_sample=False, use_cache=True,
+                                         pad_token_id=vlm.processor.tokenizer.pad_token_id)
             continuation = ids[:, batch.model_inputs['input_ids'].shape[1]:]
             texts = vlm.processor.tokenizer.batch_decode(continuation, skip_special_tokens=True,
                                                          clean_up_tokenization_spaces=False)
@@ -625,11 +635,8 @@ def prepare_supervision(vlm, rgb, transcripts, c_targets, packets, truths, args)
         prepared = vlm.prepare_inputs(rgb, transcripts, targets)
         check_sequence_length(prepared, args)
         return prepared
-    targets = []
-    for item, packet in zip(c_targets, packets):
-        contribution = packet.prompts.get('Prompt C', {}).get('gesture contribution', '')
-        targets.append({**item, 'gesture contribution': contribution if isinstance(contribution, str) else ''})
-    prepared = vlm._prepare_stage('Prompt C', stage_inputs('Prompt C', transcripts, packets), targets=targets)
+    prepared = vlm._prepare_stage(
+        'Prompt C', stage_inputs('Prompt C', transcripts, packets), targets=c_targets)
     check_sequence_length(prepared, args)
     return prepared
 
@@ -898,7 +905,8 @@ def save_checkpoint(path: Path, selector, vlm, optimizer, scheduler, scaler,
                 'python_rng': random.getstate(),
                 'cuda_rng': torch.cuda.get_rng_state_all() if torch.cuda.is_available() else []}, path / 'training_state.pt')
     write_json(path / 'config.json', {'epoch': epoch, 'metrics': metrics,
-                                      'output_fields': PROMPT_FIELDS if hierarchy_model(vlm) else EXPECTED_FIELDS,
+                                      'output_fields': (PROMPT_FIELDS if hierarchy_model(vlm)
+                                                       else list(getattr(vlm, 'output_fields', EXPECTED_FIELDS))),
                                       'supervised_optional_fields': list(AUX_FIELDS), 'arguments': vars(args)})
 
 
@@ -979,15 +987,24 @@ def train(args, *, injected_model=None, injected_processor=None, injected_metric
                                                   temperature=args.temperature,
                                                   visibility_threshold=args.visibility_threshold).to(device)
     multi_prompt = hasattr(architecture, 'PROMPT_ORDER') and hasattr(architecture.QwenIntentModel, '_prepare_stage')
-    options = {} if multi_prompt else {'output_fields': EXPECTED_FIELDS}
+    # Single-prompt pC uses prompts/C.json (JSON_FIELDS) for every LVLM; do not shrink to EXPECTED_FIELDS.
+    if multi_prompt:
+        options = {}
+    else:
+        options = {'output_fields': tuple(getattr(architecture, 'JSON_FIELDS', EXPECTED_FIELDS))}
     if getattr(args, 'prompts_file', None) is not None:
         if not multi_prompt:
-            raise ValueError('--prompts-file requires the multi-prompt model')
-        options['prompts_path'] = resolve_from_root(args.prompts_file)
+            # Single-prompt models (e.g. pC) already load prompts/C.json at import time.
+            print(f'Ignoring --prompts-file for single-prompt model {args.model_file}; '
+                  f'prompt text comes from the model module.', flush=True)
+        else:
+            options['prompts_path'] = resolve_from_root(args.prompts_file)
     vlm = architecture.QwenIntentModel(model_name=model_name, training_mode=args.training_mode,
                                         device=device, dtype=dtype, gradient_checkpointing=not args.no_gradient_checkpointing,
                                         num_frames=args.num_frames, model=injected_model, processor=injected_processor,
-                                        local_files_only=args.local_files_only, **options)
+                                        local_files_only=args.local_files_only,
+                                        lvlm_model=args.lvlm_model,  # NEW: pass chosen LVLM name to the model
+                                        **options)
     groups = [{'params': list(selector.parameters()), 'lr': args.selector_lr}]
     trainable_qwen = [p for p in vlm.parameters() if p.requires_grad]
     if trainable_qwen:
@@ -1087,6 +1104,15 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--model-file', type=Path, default=Path('model/p_A1_A2_B_C.py'))
     parser.add_argument('--prompts-file', type=Path, help='Optional A1_A2_B_C.json for the multi-prompt model')
     parser.add_argument('--model-name', default='Qwen/Qwen2.5-VL-7B-Instruct')
+    parser.add_argument('--lvlm-model',  # NEW: choose which LVLM to train (default = current Qwen2.5-VL-7B)
+                        choices=('qwen2.5-vl-7b',  # Qwen/Qwen2.5-VL-7B-Instruct (current model)
+                                 'qwen3-vl-8b',  # Qwen/Qwen3-VL-8B-Instruct
+                                 'llava-1.5-7b',  # llava-hf/llava-1.5-7b-hf
+                                 'gemma-4-12b',  # google/gemma-4-12B-it
+                                 'instructblip-7b',  # Salesforce/instructblip-vicuna-7b
+                                 'internvl3-8b'),  # OpenGVLab/InternVL3-8B
+                        default='qwen2.5-vl-7b',
+                        help='LVLM backbone used for LoRA fine-tuning')
     parser.add_argument('--training-mode', choices=('lora',), default='lora')
     parser.add_argument('--device', help='Torch device string, e.g. cuda, cuda:1, or cpu')
     parser.add_argument('--gpu', type=int, default=None,

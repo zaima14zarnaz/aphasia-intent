@@ -1,23 +1,38 @@
 # Run single stage prompt training (OpenPose 67-joint landmarks; default --num-joints 67)
-nohup python train.py \
+# Single-prompt pC loads prompts/C.json itself; do not pass --prompts-file.
+nohup python train_rgb.py \
     --epochs 50 \
     --gpu 1 \
     --bleurt-checkpoint /home/z/zaimazarnaz/research1/Aphasia/src/intent_generation/checkpoints/BLEURT-20 \
     --model-file model/pC.py \
-    --output-dir runs/single/ > out.log 2>&1 &
+    --lvlm-model instructblip-7b \
+    --output-dir /data/quantization/zaima/aphasiabank/ckpts/runs/single_blip/ > out.log 2>&1 &
 
-# Run hierarchical prompt training
+# Run hierarchical prompt training (RGB frames passed to LVLM for prompt A2)
+nohup python train_rgb.py \
+    --epochs 50 \
+    --gpu 1 \
+    --bleurt-checkpoint /home/z/zaimazarnaz/research1/Aphasia/src/intent_generation/checkpoints/BLEURT-20 \
+    --model-file model/p_A1_A2_B_C_rgb.py \
+    --prompts-file prompts/A1_A2_B_C_rgb.json \
+    --lvlm-model instructblip-7b \
+    --output-dir /data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_blip/ > out.log 2>&1 &
+
+# Run hierarchical prompt training (Enoced motion part tokens passed to LVLM for prompt A2)
 nohup python train.py \
     --epochs 50 \
     --gpu 1 \
     --bleurt-checkpoint /home/z/zaimazarnaz/research1/Aphasia/src/intent_generation/checkpoints/BLEURT-20 \
     --model-file model/p_A1_A2_B_C_pose.py \
-    --output-dir runs/hierarchical_pose/ > out.log 2>&1 &
+    --prompts-file prompts/A1_A2_B_C_pose.json \
+    --lvlm-model instructblip-7b \
+    --output-dir /data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_blip/ > out.log 2>&1 &
 
 # Compare performance between single and hierarchical prompting
-# Paths resolve under intent_generation/ (../runs/... also works after path fix).
-# hierarchical_v2 needs metrics.jsonl (after first val epoch); until then use runs/hierarchical.
+# Hierarchical zero-shot comes from hierarchical-rgb-run-dir/first_val_responses.json.
+# --epoch-selection-criteria: last | lowest_response_loss | lowest_overall_loss | highest_metric
 python result_analysis/performance_comparison.py \
-  --single-run-dir runs/single \
-  --hierarchical-rgb-run-dir runs/hierarchical_rgb \
-  --hierarchical-pose-run-dir runs/hierarchical_pose
+  --single-run-dir /data/quantization/zaima/aphasiabank/ckpts/runs/single \
+  --hierarchical-rgb-run-dir /data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_v2 \
+  --hierarchical-pose-run-dir /data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_v2 \
+  --zero-shot-off

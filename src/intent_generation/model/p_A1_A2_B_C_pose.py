@@ -42,7 +42,7 @@ PROMPT_FIELDS = {
     "Prompt A1": ("conversation topic",),
     "Prompt A2": ("gesture movement description",),
     "Prompt B": ("gesture meaning",),
-    "Prompt C": ("communicative intent", "reasoning", "gesture contribution"),
+    "Prompt C": ("communicative intent", "reasoning"),
 }
 DEFAULT_PROMPTS = {
     "Prompt A1": "What is the topic of the conversation according to this transcript?",
@@ -60,8 +60,7 @@ DEFAULT_PROMPTS = {
     "topic.",
     "Prompt C": "Infer the communicative intent of the person based on the meaning of the gesture, "
     "the topic of conversation, and the transcript. Support the intent with evidence in "
-    "these inputs. Explain the reasoning behind the inferred communicative intent and how "
-    "the gesture contributes to that intent.",
+    "these inputs. Explain the reasoning behind the inferred communicative intent.",
 }
 # Compatibility constants refer to the final stage only; use PROMPT_FIELDS for all.
 INTENT_PROMPT = DEFAULT_PROMPTS["Prompt C"]
@@ -768,11 +767,25 @@ class MotionScale(nn.Module):
         return values * self.log_scale.exp().clamp(max=10.0)
 
 
+# InstructBLIP-Vicuna ships with no tokenizer.chat_template; Vicuna role markers match the LM.
+# No trailing space after ASSISTANT: — Llama would merge it into the first target token and
+# break teacher-forcing prefix checks; the space is prepended onto the target instead.
+_VICUNA_CHAT_TEMPLATE = (
+    "{% for message in messages %}"
+    "{% if message['role'] == 'user' %}USER: {{ message['content'] }}\n"
+    "{% elif message['role'] == 'assistant' %}ASSISTANT: {{ message['content'] }}{{ eos_token }}"
+    "{% endif %}{% endfor %}"
+    "{% if add_generation_prompt %}ASSISTANT:{% endif %}"
+)
+
+
 class TextOnlyProcessor:
     """Native tokenizer/chat template with no image-processing dependency."""
 
     def __init__(self, tokenizer):
         self.tokenizer = tokenizer
+        if not getattr(self.tokenizer, "chat_template", None):
+            self.tokenizer.chat_template = _VICUNA_CHAT_TEMPLATE
 
     def apply_chat_template(self, messages, **kwargs):
         # The older wrapper builds text content blocks for processor compatibility.
@@ -814,8 +827,10 @@ class QwenIntentModel(nn.Module):
         prompts_path: str | Path | None = None,
         motion_dim: int = 256,
         part_names: Sequence[str] | None = None,
+        lvlm_model: str = "qwen2.5-vl-7b",  # NEW: LVLM name passed from train file
     ):
         super().__init__()
+        self.lvlm_model = lvlm_model  # NEW: store LVLM name for later if/else
         if training_mode != "lora":
             raise ValueError(
                 "QwenIntentModel supports LoRA training only; training_mode must be 'lora'"
@@ -859,17 +874,79 @@ class QwenIntentModel(nn.Module):
                 raise ImportError(
                     "Install transformers==4.57.1 and accelerate"
                 ) from exc
-            processor = TextOnlyProcessor(
-                AutoTokenizer.from_pretrained(
-                    model_name, use_fast=True, local_files_only=local_files_only
+            if self.lvlm_model == "qwen2.5-vl-7b":  # NEW: original Qwen2.5-VL-7B loading (unchanged)
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        model_name, use_fast=True, local_files_only=local_files_only
+                    )
                 )
-            )
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                model_name,
-                dtype=dtype,
-                attn_implementation="sdpa",
-                local_files_only=local_files_only,
-            )
+                model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                    model_name,
+                    dtype=dtype,
+                    attn_implementation="sdpa",
+                    local_files_only=local_files_only,
+                )
+            elif self.lvlm_model == "qwen3-vl-8b":  # NEW: load Qwen3-VL-8B
+                from transformers import Qwen3VLForConditionalGeneration
+                hf_name = "Qwen/Qwen3-VL-8B-Instruct"
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        hf_name, use_fast=True, local_files_only=local_files_only
+                    )
+                )
+                model = Qwen3VLForConditionalGeneration.from_pretrained(
+                    hf_name,
+                    dtype=dtype,
+                    attn_implementation="sdpa",
+                    local_files_only=local_files_only,
+                )
+            elif self.lvlm_model == "llava-1.5-7b":  # NEW: load LLaVA-1.5-7B
+                from transformers import LlavaForConditionalGeneration
+                hf_name = "llava-hf/llava-1.5-7b-hf"
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        hf_name, use_fast=True, local_files_only=local_files_only
+                    )
+                )
+                model = LlavaForConditionalGeneration.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only
+                )
+            elif self.lvlm_model == "gemma-4-12b":  # NEW: load Gemma-4-12B
+                from transformers import AutoModelForImageTextToText
+                hf_name = "google/gemma-4-12B-it"
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        hf_name, use_fast=True, local_files_only=local_files_only
+                    )
+                )
+                model = AutoModelForImageTextToText.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only
+                )
+            elif self.lvlm_model == "instructblip-7b":  # NEW: load InstructBLIP-Vicuna-7B (pose uses LM only; images are RGB paths)
+                from transformers import InstructBlipForConditionalGeneration
+                hf_name = "Salesforce/instructblip-vicuna-7b"
+                # Pose hierarchy is text/motion-only; keep the image model weights but never the video processor.
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        hf_name, use_fast=True, local_files_only=local_files_only
+                    )
+                )
+                model = InstructBlipForConditionalGeneration.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only
+                )
+            elif self.lvlm_model == "internvl3-8b":  # NEW: load InternVL3-8B
+                from transformers import AutoModelForImageTextToText
+                hf_name = "OpenGVLab/InternVL3-8B-hf"
+                processor = TextOnlyProcessor(
+                    AutoTokenizer.from_pretrained(
+                        hf_name, use_fast=True, local_files_only=local_files_only
+                    )
+                )
+                model = AutoModelForImageTextToText.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only
+                )
+            else:  # NEW: reject unknown LVLM names
+                raise ValueError(f"Unknown lvlm_model: {self.lvlm_model}")
         self.model = model.to(device)
         self.processor = processor
         self.num_frames, self.training_mode = num_frames, training_mode
@@ -964,6 +1041,16 @@ class QwenIntentModel(nn.Module):
     @property
     def device(self) -> torch.device:
         return next(self.model.parameters()).device
+
+    def _text_model(self) -> nn.Module:
+        """Causal LM used for text/motion. InstructBLIP forward/generate require images."""
+        if self.lvlm_model != "instructblip-7b":
+            return self.model
+        base = self.model.get_base_model() if hasattr(self.model, "get_base_model") else self.model
+        language_model = getattr(base, "language_model", None)
+        if language_model is None:
+            raise AttributeError("InstructBLIP checkpoint has no language_model submodule")
+        return language_model
 
     @staticmethod
     def _validate_json(obj: Any, fields: Sequence[str] = JSON_FIELDS) -> None:
@@ -1088,15 +1175,26 @@ class QwenIntentModel(nn.Module):
                         + json.dumps(objects[i][field], ensure_ascii=False)
                     )
                 target += "}"
-                full = self._render(
-                    name,
-                    self._messages(name, stage_inputs, target),
-                    generation_prompt=False,
-                )
-                if not full.startswith(prompts[-1]):
-                    raise ValueError(
-                        "Chat template does not preserve the assistant prefix"
+                # Gemma-4 inserts an empty thought channel on add_generation_prompt
+                # that filled assistant turns omit, so teacher-forcing must append the
+                # target to the generation prefix instead of re-rendering the chat.
+                if self.lvlm_model == "gemma-4-12b":
+                    full = prompts[-1] + target + "<turn|>\n"
+                elif self.lvlm_model == "instructblip-7b":
+                    # Append so prompt tokens stay an exact prefix (Vicuna/Llama space merge).
+                    target = " " + target
+                    boundaries = [b + 1 for b in boundaries]
+                    full = prompts[-1] + target + (self.processor.tokenizer.eos_token or "")
+                else:
+                    full = self._render(
+                        name,
+                        self._messages(name, stage_inputs, target),
+                        generation_prompt=False,
                     )
+                    if not full.startswith(prompts[-1]):
+                        raise ValueError(
+                            "Chat template does not preserve the assistant prefix"
+                        )
                 full_texts.append(full)
                 boundaries.append(len(full) - len(prompts[-1]))
                 field_ranges.append(
@@ -1316,19 +1414,25 @@ class QwenIntentModel(nn.Module):
         Field masks partition the assistant JSON syntax/values and end token,
         matching the original wrapper's field-specific supervision convention.
         """
+        backbone = self._text_model()
         if prepared is None:
             if "labels" in model_inputs:
                 raise ValueError(
                     "Keep labels outside forward; calculate loss in train.py"
                 )
-            return self.model(**model_inputs, use_cache=False, return_dict=True)
+            if self.lvlm_model != "qwen2.5-vl-7b" and "inputs_embeds" in model_inputs:  # NEW: non-Qwen2.5 LVLMs reject input_ids + inputs_embeds together
+                model_inputs = {k: v for k, v in model_inputs.items() if k != "input_ids"}
+            return backbone(**model_inputs, use_cache=False, return_dict=True)
         if model_inputs:
             raise ValueError("Supply either prepared=... or single-stage model inputs")
         outputs = {}
         for name in PROMPT_ORDER:
             batch = prepared.prompts[name]
-            model_output = self.model(
-                **batch.model_inputs, use_cache=False, return_dict=True
+            stage_inputs = batch.model_inputs  # NEW: inputs for this stage
+            if self.lvlm_model != "qwen2.5-vl-7b" and "inputs_embeds" in stage_inputs:  # NEW: non-Qwen2.5 LVLMs reject input_ids + inputs_embeds together
+                stage_inputs = {k: v for k, v in stage_inputs.items() if k != "input_ids"}
+            model_output = backbone(
+                **stage_inputs, use_cache=False, return_dict=True  # NEW: was **batch.model_inputs
             )
             responses = (
                 None
@@ -1371,7 +1475,15 @@ class QwenIntentModel(nn.Module):
         gen_inputs = {
             k: v for k, v in batch.model_inputs.items() if k != "position_ids"
         }
-        generated = self.model.generate(**gen_inputs, **opts)
+        if self.lvlm_model == "gemma-4-12b" and "inputs_embeds" in gen_inputs:  # NEW: Gemma-4 generate() rejects inputs_embeds
+            generated = self._greedy_generate_embeds(**gen_inputs, max_new_tokens=opts["max_new_tokens"],
+                                                     pad_token_id=opts["pad_token_id"])
+        elif self.lvlm_model == "instructblip-7b":  # NEW: InstructBLIP.generate requires pixel_values; use Vicuna LM
+            if "inputs_embeds" in gen_inputs:
+                gen_inputs = {k: v for k, v in gen_inputs.items() if k != "input_ids"}
+            generated = self._text_model().generate(**gen_inputs, **opts)
+        else:  # NEW: original path for all other LVLMs
+            generated = self.model.generate(**gen_inputs, **opts)
         continuation = generated[:, batch.model_inputs["input_ids"].shape[1] :]
         texts = self.processor.tokenizer.batch_decode(
             continuation, skip_special_tokens=True, clean_up_tokenization_spaces=False
@@ -1442,6 +1554,37 @@ class QwenIntentModel(nn.Module):
             {name: json.dumps(obj[name], ensure_ascii=False) for name in PROMPT_ORDER}
             for obj in self.generate_json(motion, transcripts, **kwargs)
         ]
+
+    @torch.no_grad()
+    def _greedy_generate_embeds(self, input_ids, inputs_embeds, attention_mask,
+                                max_new_tokens, pad_token_id, **unused):
+        """NEW: greedy decoding for LVLMs whose generate() does not accept inputs_embeds.
+        Returns prompt ids + new ids, same layout as model.generate(input_ids=...)."""
+        backbone = self._text_model()
+        eos = getattr(getattr(backbone, "generation_config", None), "eos_token_id", None)
+        if eos is None:  # NEW: fall back to wrapper / tokenizer EOS
+            eos = getattr(getattr(self.model, "generation_config", None), "eos_token_id", None)
+        if eos is None:
+            eos = self.processor.tokenizer.eos_token_id
+        eos = torch.tensor(eos if isinstance(eos, (list, tuple)) else [eos], device=input_ids.device)
+        attention = attention_mask
+        positions = (attention.long().cumsum(-1) - 1).clamp_min(0)
+        output = backbone(inputs_embeds=inputs_embeds, attention_mask=attention,
+                          position_ids=positions, use_cache=True, return_dict=True)
+        finished = torch.zeros(input_ids.shape[0], dtype=torch.bool, device=input_ids.device)
+        new_tokens = []
+        for step in range(max_new_tokens):
+            token = output.logits[:, -1].argmax(-1)
+            token = torch.where(finished, torch.full_like(token, pad_token_id), token)
+            new_tokens.append(token)
+            finished = finished | torch.isin(token, eos)
+            if finished.all() or step == max_new_tokens - 1:
+                break
+            attention = torch.cat((attention, attention.new_ones(attention.shape[0], 1)), -1)
+            positions = positions[:, -1:] + 1
+            output = backbone(input_ids=token[:, None], attention_mask=attention, position_ids=positions,
+                              past_key_values=output.past_key_values, use_cache=True, return_dict=True)
+        return torch.cat((input_ids, torch.stack(new_tokens, 1)), 1)
 
     def _motion(self, motion: MotionBatch) -> MotionBatch:
         if not isinstance(motion, MotionBatch):

@@ -71,3 +71,6 @@ wandb/
 runs/
 tensorboard/
 lightning_logs/
+
+src/intent_generation/hf_models/
+src/external/openpose_install/

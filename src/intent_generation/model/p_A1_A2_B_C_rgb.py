@@ -14,8 +14,8 @@ Training (all four target objects must come from your annotations):
 ``targets`` is a mapping with keys 'Prompt A1', 'Prompt A2', 'Prompt B',
 'Prompt C'; each value is a batch-length sequence of response JSON objects.
 A1: {'conversation topic': str}; A2: {'gesture movement description': str};
-B: {'gesture meaning': str}; C: {'communicative intent': str, 'reasoning': str,
-'gesture contribution': str}. These are four response objects (six total fields).
+B: {'gesture meaning': str}; C: {'communicative intent': str, 'reasoning': str}.
+These are four response objects (five total fields).
 Default conditioning='generated' runs the actual four-stage generation chain,
 then builds four teacher-forced sequences against the supplied targets. The
 returned responses are generated predictions, not the annotation targets.
@@ -48,7 +48,7 @@ PROMPT_FIELDS = {
     'Prompt A1': ('conversation topic',),
     'Prompt A2': ('gesture movement description',),
     'Prompt B': ('gesture meaning',),
-    'Prompt C': ('communicative intent', 'reasoning', 'gesture contribution'),
+    'Prompt C': ('communicative intent', 'reasoning'),
 }
 DEFAULT_PROMPTS = {
     'Prompt A1': 'What is the topic of the conversation according to this transcript?',
@@ -68,7 +68,7 @@ DEFAULT_PROMPTS = {
         'Infer the communicative intent of the person based on the meaning of the '
         'gesture, the topic of conversation, and the transcript. Support the intent '
         'with evidence in these inputs. Explain the reasoning behind the inferred '
-        'communicative intent and how the gesture contributes to that intent.'
+        'communicative intent.'
     ),
 }
 # Compatibility constants refer to the final stage only; use PROMPT_FIELDS for all.
@@ -247,8 +247,10 @@ class QwenIntentModel(nn.Module):
         lora_dropout: float = 0.05, model: nn.Module | None = None,
         processor: Any | None = None, local_files_only: bool = False,
         output_fields: Sequence[str] = JSON_FIELDS,
-        prompts_path: str | Path | None = None):
+        prompts_path: str | Path | None = None,
+        lvlm_model: str = 'qwen2.5-vl-7b'):
         super().__init__()
+        self.lvlm_model = lvlm_model  # NEW: store LVLM name for later if/else
         if training_mode != 'lora':
             raise ValueError("QwenIntentModel supports LoRA training only; training_mode must be 'lora'")
         if (type(lora_rank) is not int or lora_rank <= 0 or not math.isfinite(lora_alpha)
@@ -271,10 +273,54 @@ class QwenIntentModel(nn.Module):
                 from transformers import AutoProcessor, AutoTokenizer, Qwen2_5_VLForConditionalGeneration
             except ImportError as exc:
                 raise ImportError('Install transformers==4.57.1 and accelerate') from exc
-            processor = AutoProcessor.from_pretrained(model_name, use_fast=False, local_files_only=local_files_only)
-            processor.tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, local_files_only=local_files_only)
-            model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
-                model_name, dtype=dtype, attn_implementation='sdpa', local_files_only=local_files_only)
+            if self.lvlm_model == 'qwen2.5-vl-7b':  # NEW: original Qwen2.5-VL-7B loading (unchanged)
+                processor = AutoProcessor.from_pretrained(model_name, use_fast=False, local_files_only=local_files_only)
+                processor.tokenizer = AutoTokenizer.from_pretrained(model_name, use_fast=True, local_files_only=local_files_only)
+                model = Qwen2_5_VLForConditionalGeneration.from_pretrained(
+                    model_name, dtype=dtype, attn_implementation='sdpa', local_files_only=local_files_only)
+            elif self.lvlm_model == 'qwen3-vl-8b':  # NEW: load Qwen3-VL-8B
+                from transformers import Qwen3VLForConditionalGeneration
+                hf_name = 'Qwen/Qwen3-VL-8B-Instruct'
+                processor = AutoProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
+                model = Qwen3VLForConditionalGeneration.from_pretrained(
+                    hf_name, dtype=dtype, attn_implementation='sdpa', local_files_only=local_files_only)
+            elif self.lvlm_model == 'llava-1.5-7b':  # NEW: load LLaVA-1.5-7B
+                from transformers import LlavaForConditionalGeneration
+                hf_name = 'llava-hf/llava-1.5-7b-hf'
+                processor = AutoProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
+                model = LlavaForConditionalGeneration.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only)
+            elif self.lvlm_model == 'gemma-4-12b':  # NEW: load Gemma-4-12B
+                from transformers import AutoModelForImageTextToText
+                hf_name = 'google/gemma-4-12B-it'
+                processor = AutoProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
+                model = AutoModelForImageTextToText.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only)
+            elif self.lvlm_model == 'instructblip-7b':  # NEW: load InstructBLIP-Vicuna-7B (images, not video)
+                from transformers import InstructBlipForConditionalGeneration, InstructBlipProcessor
+                hf_name = 'Salesforce/instructblip-vicuna-7b'
+                # AutoProcessor may resolve the video processor; force the image InstructBLIP processor.
+                processor = InstructBlipProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
+                # Vicuna tokenizer has no chat_template; install one so apply_chat_template works.
+                if not getattr(processor.tokenizer, 'chat_template', None):
+                    processor.tokenizer.chat_template = (
+                        "{% for message in messages %}"
+                        "{% if message['role'] == 'user' %}USER: {{ message['content'] }}\n"
+                        "{% elif message['role'] == 'assistant' %}ASSISTANT: {{ message['content'] }}{{ eos_token }}"
+                        "{% endif %}{% endfor %}"
+                        "{% if add_generation_prompt %}ASSISTANT:{% endif %}"
+                    )
+                processor.chat_template = processor.tokenizer.chat_template
+                model = InstructBlipForConditionalGeneration.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only)
+            elif self.lvlm_model == 'internvl3-8b':  # NEW: load InternVL3-8B
+                from transformers import AutoModelForImageTextToText
+                hf_name = 'OpenGVLab/InternVL3-8B-hf'
+                processor = AutoProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
+                model = AutoModelForImageTextToText.from_pretrained(
+                    hf_name, dtype=dtype, local_files_only=local_files_only)
+            else:  # NEW: reject unknown LVLM names
+                raise ValueError(f'Unknown lvlm_model: {self.lvlm_model}')
         self.model = model.to(device)
         self.processor = processor
         self.num_frames, self.training_mode = num_frames, training_mode
@@ -304,21 +350,49 @@ class QwenIntentModel(nn.Module):
         if self.processor.tokenizer.pad_token_id is None:
             self.processor.tokenizer.pad_token = self.processor.tokenizer.eos_token
         ip = self.processor.image_processor
-        self.patch_size = int(ip.patch_size)
-        self.merge_size = int(ip.merge_size)
-        self.temporal_patch_size = int(ip.temporal_patch_size)
-        min_pixels, max_pixels = getattr(ip, 'min_pixels', None), getattr(ip, 'max_pixels', None)
-        size = getattr(ip, 'size', None)
-        try:
-            self.min_pixels = int(min_pixels if min_pixels is not None else size['shortest_edge'])
-            self.max_pixels = int(max_pixels if max_pixels is not None else size['longest_edge'])
-        except (KeyError, TypeError, ValueError) as exc:
-            raise ValueError('Qwen image processor requires min/max_pixels or shortest/longest_edge size') from exc
-        if not 0 < self.min_pixels <= self.max_pixels:
-            raise ValueError('Qwen image pixel limits must satisfy 0 < minimum <= maximum')
+        self.image_prefix, self.image_suffix = '', ''  # NEW: tokens around each image's soft tokens (none for Qwen)
+        if self.lvlm_model in ('qwen2.5-vl-7b', 'qwen3-vl-8b'):  # NEW: original Qwen image settings (Qwen3-VL uses the same processor type)
+            self.patch_size = int(ip.patch_size)
+            self.merge_size = int(ip.merge_size)
+            self.temporal_patch_size = int(ip.temporal_patch_size)
+            min_pixels, max_pixels = getattr(ip, 'min_pixels', None), getattr(ip, 'max_pixels', None)
+            size = getattr(ip, 'size', None)
+            try:
+                self.min_pixels = int(min_pixels if min_pixels is not None else size['shortest_edge'])
+                self.max_pixels = int(max_pixels if max_pixels is not None else size['longest_edge'])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise ValueError('Qwen image processor requires min/max_pixels or shortest/longest_edge size') from exc
+            if not 0 < self.min_pixels <= self.max_pixels:
+                raise ValueError('Qwen image pixel limits must satisfy 0 < minimum <= maximum')
+        elif self.lvlm_model == 'internvl3-8b':  # NEW: InternVL uses one fixed-size tile per frame (no dynamic tiling)
+            self.image_height, self.image_width = int(ip.size['height']), int(ip.size['width'])
+            self.image_seq_length = int(self.processor.image_seq_length)
+            self.image_prefix = self.processor.start_image_token
+            self.image_suffix = self.processor.end_image_token
+        elif self.lvlm_model == 'gemma-4-12b':  # NEW: Gemma-4 aspect-ratio-preserving patches
+            self.patch_size = int(ip.patch_size)
+            self.max_soft_tokens = int(ip.max_soft_tokens)
+            self.pooling_kernel_size = int(ip.pooling_kernel_size)
+            self.gemma_unified = 'unified' in type(ip).__name__.lower()
+            self.image_prefix = self.processor.boi_token
+            self.image_suffix = self.processor.eoi_token
+        elif self.lvlm_model == 'instructblip-7b':  # NEW: one 224x224 image per selected frame (not a video tensor)
+            size = ip.size
+            self.image_height = int(size['height'] if hasattr(size, 'keys') else size.height)
+            self.image_width = int(size['width'] if hasattr(size, 'keys') else size.width)
+            self.num_query_tokens = int(getattr(self.processor, 'num_query_tokens', None)
+                                       or self.model.config.num_query_tokens)
+            self.qformer_prompt = "Describe the person's gesture and body movement in this image."
+        else:  # NEW: LLaVA image input not implemented yet
+            raise NotImplementedError(f'Image input for {self.lvlm_model} is not implemented yet')
         self.register_buffer('image_mean', torch.tensor(ip.image_mean).view(1, 3, 1, 1), persistent=False)
         self.register_buffer('image_std', torch.tensor(ip.image_std).view(1, 3, 1, 1), persistent=False)
-        self.image_token = getattr(self.processor, 'image_token', '<|image_pad|>')
+        self.normalize_images = bool(getattr(ip, 'do_normalize', True))  # NEW: Gemma-4 skips normalization
+        import inspect
+        self.use_mm_token_type_ids = (self.lvlm_model in ('qwen2.5-vl-7b', 'qwen3-vl-8b') and 'mm_token_type_ids'
+                                      in inspect.signature(self.model.get_base_model().forward).parameters)
+        image_token = getattr(self.processor, 'image_token', '<|image_pad|>')
+        self.image_token = image_token if isinstance(image_token, str) else str(image_token)
         self.image_token_id = self.processor.tokenizer.convert_tokens_to_ids(self.image_token)
         if self.image_token_id != self.model.config.image_token_id:
             raise ValueError('Tokenizer and model image token IDs differ')
@@ -341,6 +415,16 @@ class QwenIntentModel(nn.Module):
     @property
     def device(self) -> torch.device:
         return next(self.model.parameters()).device
+    def _base_model(self) -> nn.Module:
+        return self.model.get_base_model() if hasattr(self.model, 'get_base_model') else self.model
+    def _text_model(self) -> nn.Module:
+        """Causal LM backbone; InstructBLIP's full generate/forward expect images."""
+        if self.lvlm_model != 'instructblip-7b':
+            return self.model
+        language_model = getattr(self._base_model(), 'language_model', None)
+        if language_model is None:
+            raise AttributeError('InstructBLIP checkpoint has no language_model submodule')
+        return language_model
     def _image_inputs(self, rgb: Tensor) -> tuple[Tensor, Tensor, int]:
         if rgb.ndim != 5 or rgb.shape[1:3] != (self.num_frames, 3) or rgb.shape[0] == 0:
             raise ValueError(f'RGB must be [B,{self.num_frames},3,H,W]')
@@ -350,6 +434,12 @@ class QwenIntentModel(nn.Module):
         b, m, _, h, w = rgb.shape
         if min(h, w) <= 0 or max(h, w) / min(h, w) > 200:
             raise ValueError('Invalid image dimensions/aspect ratio')
+        if self.lvlm_model == 'internvl3-8b':  # NEW: InternVL image preprocessing
+            return self._internvl_image_inputs(rgb)
+        if self.lvlm_model == 'gemma-4-12b':  # NEW: Gemma-4 image preprocessing
+            return self._gemma_image_inputs(rgb)
+        if self.lvlm_model == 'instructblip-7b':  # NEW: InstructBLIP still-image preprocessing
+            return self._instructblip_image_inputs(rgb)
         factor = self.patch_size * self.merge_size
         rh, rw = max(factor, round(h / factor) * factor), max(factor, round(w / factor) * factor)
         if rh * rw > self.max_pixels:
@@ -370,6 +460,94 @@ class QwenIntentModel(nn.Module):
         patches = patches.permute(0, 1, 4, 7, 5, 8, 3, 2, 6, 9).reshape(b * m * gh * gw, 3 * tp * p * p)
         grid = torch.tensor([[1, gh, gw]], dtype=torch.long, device=self.device).expand(b * m, -1).contiguous()
         return patches, grid, gh * gw // (s * s)
+    def _internvl_image_inputs(self, rgb: Tensor) -> tuple[Tensor, None, int]:  # NEW: differentiable InternVL preprocessing
+        """NEW: resize each selected frame to one 448x448 tile and normalize, keeping the selector gradient."""
+        b, m, _, h, w = rgb.shape
+        images = rgb.reshape(b * m, 3, h, w).to(device=self.device, dtype=torch.float32)
+        if (h, w) != (self.image_height, self.image_width):
+            images = F.interpolate(images, size=(self.image_height, self.image_width), mode='bicubic',
+                                   align_corners=False, antialias=True).clamp(0, 1)
+        images = (images - self.image_mean.to(images)) / self.image_std.to(images)
+        return images, None, self.image_seq_length
+    def _instructblip_image_inputs(self, rgb: Tensor) -> tuple[Tensor, None, int]:  # NEW: one still image per frame
+        """NEW: resize/normalize each selected frame independently; InstructBLIP is image-only (not video)."""
+        b, m, _, h, w = rgb.shape
+        images = rgb.reshape(b * m, 3, h, w).to(device=self.device, dtype=torch.float32)
+        if (h, w) != (self.image_height, self.image_width):
+            images = F.interpolate(images, size=(self.image_height, self.image_width), mode='bicubic',
+                                   align_corners=False, antialias=True).clamp(0, 1)
+        if self.normalize_images:
+            images = (images - self.image_mean.to(images)) / self.image_std.to(images)
+        return images, None, self.num_query_tokens
+    def _instructblip_qformer_inputs(self, num_images: int) -> tuple[Tensor, Tensor]:
+        """NEW: repeat a short Q-Former prompt once per still image (B * num_frames rows)."""
+        if type(num_images) is not int or num_images < 1:
+            raise ValueError('num_images must be a positive integer')
+        tokens = self.processor.qformer_tokenizer(
+            self.qformer_prompt, return_tensors='pt', add_special_tokens=True)
+        ids = tokens['input_ids'].to(self.device).expand(num_images, -1).contiguous()
+        mask = tokens['attention_mask'].to(self.device).expand(num_images, -1).contiguous()
+        return ids, mask
+    def _instructblip_merged_embeds(
+        self, pixel_values: Tensor, qformer_input_ids: Tensor, qformer_attention_mask: Tensor,
+        input_ids: Tensor, inputs_embeds: Tensor | None = None,
+    ) -> Tensor:
+        """NEW: encode each still image, reshape query tokens to the text batch, scatter into embeds."""
+        base = self._base_model()
+        batch_size = input_ids.shape[0]
+        if pixel_values.ndim != 4 or pixel_values.shape[0] % batch_size != 0:
+            raise ValueError('InstructBLIP pixel_values must be [B * num_frames, 3, H, W]')
+        num_frames = pixel_values.shape[0] // batch_size
+        if num_frames != self.num_frames:
+            raise ValueError(f'Expected {self.num_frames} still images per clip, got {num_frames}')
+        image_features = base.get_image_features(
+            pixel_values, qformer_input_ids=qformer_input_ids,
+            qformer_attention_mask=qformer_attention_mask, return_dict=True)
+        language_model_inputs = image_features.pooler_output.reshape(
+            batch_size, num_frames * self.num_query_tokens, -1)
+        if inputs_embeds is None:
+            inputs_embeds = base.get_input_embeddings()(input_ids)
+        language_model_inputs = language_model_inputs.to(inputs_embeds.device, inputs_embeds.dtype)
+        special_image_mask = base.get_placeholder_mask(input_ids, inputs_embeds=inputs_embeds)
+        expected = int(special_image_mask[..., 0].sum().item())
+        if expected != language_model_inputs.shape[0] * language_model_inputs.shape[1]:
+            raise ValueError(
+                'InstructBLIP image-token count does not match Q-Former outputs '
+                f'(mask={expected}, features={language_model_inputs.shape[0] * language_model_inputs.shape[1]})')
+        return inputs_embeds.masked_scatter(special_image_mask, language_model_inputs)
+    def _gemma_image_inputs(self, rgb: Tensor) -> tuple[Tensor, Tensor, int]:  # NEW: differentiable Gemma-4 preprocessing
+        """NEW: same steps as the Gemma-4 image processor (resize, patchify, merge, pad) in torch ops."""
+        if self.gemma_unified:  # NEW: helper functions of the matching image processor
+            from transformers.models.gemma4_unified.image_processing_gemma4_unified import (
+                convert_image_to_patches, get_aspect_ratio_preserving_size, pad_along_first_dim, patches_merge)
+        else:
+            from transformers.models.gemma4.image_processing_gemma4 import (
+                convert_image_to_patches, get_aspect_ratio_preserving_size, pad_along_first_dim)
+        b, m, _, h, w = rgb.shape
+        p, k = self.patch_size, self.pooling_kernel_size
+        max_patches = self.max_soft_tokens * k * k
+        th, tw = get_aspect_ratio_preserving_size(height=h, width=w, patch_size=p, max_patches=max_patches,
+                                                  pooling_kernel_size=k)
+        images = rgb.reshape(b * m, 3, h, w).to(device=self.device, dtype=torch.float32)
+        if (th, tw) != (h, w):
+            images = F.interpolate(images, size=(th, tw), mode='bicubic', align_corners=False, antialias=True).clamp(0, 1)
+        if self.normalize_images:
+            images = (images - self.image_mean.to(images)) / self.image_std.to(images)
+        gx, gy = torch.meshgrid(torch.arange(tw // p, device=self.device), torch.arange(th // p, device=self.device),
+                                indexing='xy')
+        positions = torch.stack((gx, gy), -1).reshape(-1, 2)
+        pixel_values, position_ids = [], []
+        for image in images:
+            patches = convert_image_to_patches(image, p)
+            if self.gemma_unified:
+                patches, image_positions = patches_merge(patches[None], positions[None], patches.shape[0] // (k * k))
+                patches, image_positions = pad_along_first_dim(patches[0], image_positions[0], self.max_soft_tokens)
+            else:
+                patches, image_positions = pad_along_first_dim(patches, positions, max_patches)
+            pixel_values.append(patches)
+            position_ids.append(image_positions)
+        tokens_per_image = (th // p) * (tw // p) // (k * k)
+        return torch.stack(pixel_values), torch.stack(position_ids), tokens_per_image
     @staticmethod
     def _validate_json(obj: Any, fields: Sequence[str] = JSON_FIELDS) -> None:
         if (not isinstance(obj, dict) or set(obj) != set(fields)
@@ -418,15 +596,42 @@ class QwenIntentModel(nn.Module):
         if target is not None:
             messages.append({'role': 'assistant', 'content': target})
         return messages
+    def _chat_messages(self, messages: list[dict]) -> list[dict]:
+        """Flatten multimodal content for Vicuna-style templates (InstructBLIP)."""
+        if self.lvlm_model != 'instructblip-7b':
+            return messages
+        plain = []
+        for item in messages:
+            content = item['content']
+            if isinstance(content, list):
+                parts = []
+                for block in content:
+                    if block['type'] == 'text':
+                        parts.append(block['text'])
+                    elif block['type'] == 'image':
+                        parts.append(self.image_token)
+                    else:
+                        raise ValueError(f"Unsupported content block type: {block['type']}")
+                content = ''.join(parts)
+            plain.append({**item, 'content': content})
+        return plain
     def _render(self, name: str, messages: list[dict], image_tokens: int,
         generation_prompt: bool) -> str:
-        text = self.processor.apply_chat_template(messages, tokenize=False,
-            add_generation_prompt=generation_prompt)
+        messages = self._chat_messages(messages)
+        if self.lvlm_model == 'instructblip-7b':
+            text = self.processor.tokenizer.apply_chat_template(
+                messages, tokenize=False, add_generation_prompt=generation_prompt)
+        else:
+            text = self.processor.apply_chat_template(messages, tokenize=False,
+                add_generation_prompt=generation_prompt)
         parts = text.split(self.image_token)
         expected = self.num_frames if name == 'Prompt A2' else 0
         if len(parts) != expected + 1:
             raise ValueError(f'{name}: unexpected number of image placeholders')
-        return (self.image_token * image_tokens).join(parts)
+        rendered = (self.image_prefix + self.image_token * image_tokens + self.image_suffix).join(parts)  # NEW: was (self.image_token * image_tokens).join(parts); prefix/suffix are empty for Qwen
+        if self.image_prefix:  # NEW: avoid doubled begin/end tokens if the chat template already wrote them
+            rendered = rendered.replace(self.image_prefix * 2, self.image_prefix).replace(self.image_suffix * 2, self.image_suffix)
+        return rendered
     def _prepare_stage(self, name: str, inputs: Sequence[Mapping[str, str]],
         rgb: Tensor | None = None,
         targets: Sequence[Mapping[str, str] | str] | None = None) -> PreparedQwenBatch:
@@ -454,9 +659,20 @@ class QwenIntentModel(nn.Module):
                     boundaries.append(len(target) if k else 0)
                     target += (', ' if k else '') + json.dumps(field) + ': ' + json.dumps(objects[i][field], ensure_ascii=False)
                 target += '}'
-                full_text = self._render(name, self._messages(name, stage_inputs, target), image_tokens, False)
-                if not full_text.startswith(prompts[-1]):
-                    raise ValueError('Chat template does not preserve the assistant prefix')
+                # Gemma-4 inserts an empty thought channel on add_generation_prompt
+                # that filled assistant turns omit, so teacher-forcing must append the
+                # target to the generation prefix instead of re-rendering the chat.
+                if self.lvlm_model == 'gemma-4-12b':
+                    full_text = prompts[-1] + target + '<turn|>\n'
+                elif self.lvlm_model == 'instructblip-7b':
+                    # Append so prompt tokens stay an exact prefix (Vicuna/Llama space merge).
+                    target = ' ' + target
+                    boundaries = [b + 1 for b in boundaries]
+                    full_text = prompts[-1] + target + (self.processor.tokenizer.eos_token or '')
+                else:
+                    full_text = self._render(name, self._messages(name, stage_inputs, target), image_tokens, False)
+                    if not full_text.startswith(prompts[-1]):
+                        raise ValueError('Chat template does not preserve the assistant prefix')
                 full_texts.append(full_text)
                 boundaries.append(len(full_text) - len(prompts[-1]))
                 field_ranges.append([(len(prompts[-1]) + boundaries[k], len(prompts[-1]) + boundaries[k + 1])
@@ -496,7 +712,21 @@ class QwenIntentModel(nn.Module):
             field_masks = {field: mask.to(self.device) for field, mask in field_masks.items()}
         model_inputs = {'input_ids': ids.to(self.device), 'attention_mask': attention.to(self.device)}
         if pixels is not None:
-            model_inputs.update(pixel_values=pixels, image_grid_thw=grid)
+            if self.lvlm_model in ('qwen2.5-vl-7b', 'qwen3-vl-8b'):  # NEW: Qwen image inputs (original)
+                model_inputs.update(pixel_values=pixels, image_grid_thw=grid)
+                if self.use_mm_token_type_ids:  # NEW: 1 marks image tokens, needed by newer transformers
+                    model_inputs['mm_token_type_ids'] = (model_inputs['input_ids'] == self.image_token_id).int()
+            elif self.lvlm_model == 'internvl3-8b':  # NEW: InternVL takes only pixel_values
+                model_inputs.update(pixel_values=pixels)
+            elif self.lvlm_model == 'gemma-4-12b':  # NEW: Gemma-4 takes patches + patch positions
+                model_inputs.update(pixel_values=pixels, image_position_ids=grid)
+            elif self.lvlm_model == 'instructblip-7b':  # NEW: still images + Q-Former prompts (not video)
+                qformer_ids, qformer_mask = self._instructblip_qformer_inputs(pixels.shape[0])
+                model_inputs.update(
+                    pixel_values=pixels,
+                    qformer_input_ids=qformer_ids,
+                    qformer_attention_mask=qformer_mask,
+                )
         return PreparedQwenBatch(model_inputs, None if labels is None else labels.to(self.device),
                                  torch.tensor(lengths, device=self.device), field_masks)
     @staticmethod
@@ -573,6 +803,53 @@ class QwenIntentModel(nn.Module):
                 rgb if name == 'Prompt A2' else None,
                 None if targets is None else targets[name])
         return PreparedHierarchy(prepared, responses, targets, conditioning)
+    def _forward_instructblip(self, **model_inputs):
+        """NEW: text-only stages use Vicuna; A2 merges still-image Q-Former features."""
+        if 'pixel_values' not in model_inputs:
+            stage_inputs = dict(model_inputs)
+            if 'inputs_embeds' in stage_inputs:
+                stage_inputs.pop('input_ids', None)
+            return self._text_model()(**stage_inputs, use_cache=False, return_dict=True)
+        inputs_embeds = self._instructblip_merged_embeds(
+            model_inputs['pixel_values'],
+            model_inputs['qformer_input_ids'],
+            model_inputs.get('qformer_attention_mask'),
+            model_inputs['input_ids'],
+        )
+        return self._text_model()(
+            inputs_embeds=inputs_embeds,
+            attention_mask=model_inputs['attention_mask'],
+            use_cache=False,
+            return_dict=True,
+        )
+    @torch.no_grad()
+    def _generate_instructblip(self, **model_inputs):
+        """NEW: InstructBLIP generate for text-only or multi-image stages."""
+        max_new_tokens = int(model_inputs.pop('max_new_tokens'))
+        pad_token_id = model_inputs.pop('pad_token_id', self.processor.tokenizer.pad_token_id)
+        model_inputs.pop('do_sample', None)
+        model_inputs.pop('use_cache', None)
+        input_ids = model_inputs['input_ids']
+        attention_mask = model_inputs['attention_mask']
+        if 'pixel_values' in model_inputs:
+            inputs_embeds = self._instructblip_merged_embeds(
+                model_inputs['pixel_values'],
+                model_inputs['qformer_input_ids'],
+                model_inputs.get('qformer_attention_mask'),
+                input_ids,
+            )
+            generated = self._text_model().generate(
+                inputs_embeds=inputs_embeds, attention_mask=attention_mask,
+                max_new_tokens=max_new_tokens, do_sample=False, use_cache=True,
+                pad_token_id=pad_token_id)
+        else:
+            generated = self._text_model().generate(
+                input_ids=input_ids, attention_mask=attention_mask,
+                max_new_tokens=max_new_tokens, do_sample=False, use_cache=True,
+                pad_token_id=pad_token_id)
+        if generated.shape[1] <= input_ids.shape[1]:
+            return torch.cat((input_ids, generated), dim=1)
+        return generated
     def forward(self, prepared: PreparedHierarchy | None = None, **model_inputs):
         """Return four prompt outputs, or raw Qwen outputs for a single stage.
         For each PromptOutput, logits are [B,L,V]; labels are [B,L] with prompt
@@ -584,13 +861,18 @@ class QwenIntentModel(nn.Module):
         if prepared is None:
             if 'labels' in model_inputs:
                 raise ValueError('Keep labels outside forward; calculate loss in train.py')
+            if self.lvlm_model == 'instructblip-7b':
+                return self._forward_instructblip(**model_inputs)
             return self.model(**model_inputs, use_cache=False, return_dict=True)
         if model_inputs:
             raise ValueError('Supply either prepared=... or single-stage model inputs')
         outputs = {}
         for name in PROMPT_ORDER:
             batch = prepared.prompts[name]
-            model_output = self.model(**batch.model_inputs, use_cache=False, return_dict=True)
+            if self.lvlm_model == 'instructblip-7b':
+                model_output = self._forward_instructblip(**batch.model_inputs)
+            else:
+                model_output = self.model(**batch.model_inputs, use_cache=False, return_dict=True)
             responses = None if prepared.responses is None else [item[name] for item in prepared.responses]
             outputs[name] = PromptOutput(PROMPT_FIELDS[name], model_output, batch.labels,
                                           batch.field_masks, responses)
@@ -606,7 +888,10 @@ class QwenIntentModel(nn.Module):
         opts.update(generation_kwargs)
         if opts.get('num_return_sequences', 1) != 1 or opts.get('return_dict_in_generate', False):
             raise ValueError('Use one tensor generation result per input sample')
-        generated = self.model.generate(**batch.model_inputs, **opts)
+        if self.lvlm_model == 'instructblip-7b':
+            generated = self._generate_instructblip(**batch.model_inputs, **opts)
+        else:
+            generated = self.model.generate(**batch.model_inputs, **opts)
         continuation = generated[:, batch.model_inputs['input_ids'].shape[1]:]
         texts = self.processor.tokenizer.batch_decode(continuation, skip_special_tokens=True,
             clean_up_tokenization_spaces=False)

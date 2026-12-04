@@ -14,8 +14,9 @@ The description extractor also accepts an A1 field for older response packets.
 A2 caption CE uses every available movement annotation, including when generated
 A2 JSON is missing/malformed, so the new interface can learn from the start.
 B meaning CE retains its existing nonempty-prediction and nonempty-GT rule. Missing annotation values are never replaced by pseudo-GT.
-A1 conversation topic and C gesture contribution have no requested annotation
-loss. Generated evidence, never annotation evidence, feeds later prompts.
+A1 conversation topic has no requested annotation loss. Prompt C outputs only
+communicative intent and reasoning. Generated evidence, never annotation
+evidence, feeds later prompts.
 
 Response JSON files include per-reference auxiliary CE/status and aggregate
 reporting is added to metrics.csv. Validation scores BERTScore F1, ROUGE-1/2/L
@@ -75,7 +76,7 @@ PROMPT_FIELDS = {
     "Prompt A1": ("conversation topic",),
     "Prompt A2": ("gesture movement description",),
     "Prompt B": ("gesture meaning",),
-    "Prompt C": ("communicative intent", "reasoning", "gesture contribution"),
+    "Prompt C": ("communicative intent", "reasoning"),
 }
 AUX_FIELDS = {
     "gesture movement description": ("movement_description", "gesture_description"),
@@ -757,13 +758,30 @@ def generate_packets(vlm, motion, transcripts, args) -> list[ResponsePacket]:
                 for key, value in batch.model_inputs.items()
                 if key != "position_ids"
             }
-            ids = vlm.model.generate(
-                **gen_inputs,
-                max_new_tokens=args.max_new_tokens,
-                do_sample=False,
-                use_cache=True,
-                pad_token_id=vlm.processor.tokenizer.pad_token_id,
-            )
+            if args.lvlm_model == "gemma-4-12b" and "inputs_embeds" in gen_inputs:  # NEW: Gemma-4 generate() rejects inputs_embeds
+                ids = vlm._greedy_generate_embeds(
+                    **gen_inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    pad_token_id=vlm.processor.tokenizer.pad_token_id,
+                )  # NEW: manual greedy decoding defined in the model file
+            elif args.lvlm_model == "instructblip-7b":  # NEW: InstructBLIP.generate requires pixel_values; pose is text/motion-only
+                if "inputs_embeds" in gen_inputs:
+                    gen_inputs = {k: v for k, v in gen_inputs.items() if k != "input_ids"}
+                ids = vlm._text_model().generate(
+                    **gen_inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    do_sample=False,
+                    use_cache=True,
+                    pad_token_id=vlm.processor.tokenizer.pad_token_id,
+                )
+            else:  # NEW: original path for all other LVLMs
+                ids = vlm.model.generate(
+                    **gen_inputs,
+                    max_new_tokens=args.max_new_tokens,
+                    do_sample=False,
+                    use_cache=True,
+                    pad_token_id=vlm.processor.tokenizer.pad_token_id,
+                )
             continuation = ids[:, batch.model_inputs["input_ids"].shape[1] :]
             texts = vlm.processor.tokenizer.batch_decode(
                 continuation,
@@ -861,21 +879,8 @@ def prepare_supervision(vlm, motion, transcripts, c_targets, packets, truths, ar
         prepared = vlm.prepare_inputs(motion, transcripts, targets)
         check_sequence_length(prepared, args)
         return prepared
-    targets = []
-    for item, packet in zip(c_targets, packets):
-        contribution = packet.prompts.get("Prompt C", {}).get(
-            "gesture contribution", ""
-        )
-        targets.append(
-            {
-                **item,
-                "gesture contribution": (
-                    contribution if isinstance(contribution, str) else ""
-                ),
-            }
-        )
     prepared = vlm._prepare_stage(
-        "Prompt C", stage_inputs("Prompt C", transcripts, packets), targets=targets
+        "Prompt C", stage_inputs("Prompt C", transcripts, packets), targets=c_targets
     )
     check_sequence_length(prepared, args)
     return prepared
@@ -1526,8 +1531,14 @@ def train(
     options = {"motion_dim": args.motion_dim, "part_names": selector.encoder.part_names}
     if getattr(args, "prompts_file", None) is not None:
         if not multi_prompt:
-            raise ValueError("--prompts-file requires the multi-prompt model")
-        options["prompts_path"] = resolve_from_root(args.prompts_file)
+            # Single-prompt models (e.g. pC) already load prompts/C.json at import time.
+            print(
+                f"Ignoring --prompts-file for single-prompt model {args.model_file}; "
+                f"prompt text comes from the model module.",
+                flush=True,
+            )
+        else:
+            options["prompts_path"] = resolve_from_root(args.prompts_file)
     vlm = architecture.QwenIntentModel(
         model_name=model_name,
         training_mode=args.training_mode,
@@ -1538,6 +1549,7 @@ def train(
         model=injected_model,
         processor=injected_processor,
         local_files_only=args.local_files_only,
+        lvlm_model=args.lvlm_model,  # NEW: pass chosen LVLM name to the model
         **options,
     )
     groups = [{"params": list(selector.parameters()), "lr": args.selector_lr}]
@@ -1766,6 +1778,19 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional A1_A2_B_C.json for the multi-prompt model",
     )
     parser.add_argument("--model-name", default="Qwen/Qwen2.5-VL-7B-Instruct")
+    parser.add_argument(  # NEW: choose which LVLM to train (default = current Qwen2.5-VL-7B)
+        "--lvlm-model",
+        choices=(
+            "qwen2.5-vl-7b",  # Qwen/Qwen2.5-VL-7B-Instruct (current model)
+            "qwen3-vl-8b",  # Qwen/Qwen3-VL-8B-Instruct
+            "llava-1.5-7b",  # llava-hf/llava-1.5-7b-hf
+            "gemma-4-12b",  # google/gemma-4-12B-it
+            "instructblip-7b",  # Salesforce/instructblip-vicuna-7b
+            "internvl3-8b",  # OpenGVLab/InternVL3-8B
+        ),
+        default="qwen2.5-vl-7b",
+        help="LVLM backbone used for LoRA fine-tuning",
+    )
     parser.add_argument("--training-mode", choices=("lora",), default="lora")
     parser.add_argument(
         "--device", help="Torch device string, e.g. cuda, cuda:1, or cpu"
