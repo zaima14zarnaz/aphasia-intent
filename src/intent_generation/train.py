@@ -765,7 +765,8 @@ def generate_packets(vlm, motion, transcripts, args) -> list[ResponsePacket]:
                     pad_token_id=vlm.processor.tokenizer.pad_token_id,
                 )  # NEW: manual greedy decoding defined in the model file
             elif args.lvlm_model == "instructblip-7b":  # NEW: InstructBLIP.generate requires pixel_values; pose is text/motion-only
-                if "inputs_embeds" in gen_inputs:
+                embeds_only = "inputs_embeds" in gen_inputs
+                if embeds_only:
                     gen_inputs = {k: v for k, v in gen_inputs.items() if k != "input_ids"}
                 ids = vlm._text_model().generate(
                     **gen_inputs,
@@ -774,6 +775,10 @@ def generate_packets(vlm, motion, transcripts, args) -> list[ResponsePacket]:
                     use_cache=True,
                     pad_token_id=vlm.processor.tokenizer.pad_token_id,
                 )
+                if embeds_only:
+                    # generate() with inputs_embeds returns only the new tokens;
+                    # prepend the prompt ids so the prompt slice below is correct.
+                    ids = torch.cat((batch.model_inputs["input_ids"], ids), dim=1)
             else:  # NEW: original path for all other LVLMs
                 ids = vlm.model.generate(
                     **gen_inputs,

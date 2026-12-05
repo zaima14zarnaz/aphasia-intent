@@ -116,7 +116,7 @@ class FourFieldValidationAccumulator(ValidationAccumulator):
                     sample.references[reference_id] = truth
 
 
-def compute_all_generation_metrics(engine, accumulator: FourFieldValidationAccumulator):
+def compute_all_generation_metrics(engine, accumulator: ValidationAccumulator, aux_fields=AUX_FIELDS):
     """Use the existing metric backends/settings for all four response fields.
 
     Existing intent/reasoning aggregate scores are returned unchanged by
@@ -128,6 +128,9 @@ def compute_all_generation_metrics(engine, accumulator: FourFieldValidationAccum
     Old metrics.py versions without reference_metrics are supported by scoring
     the C reference pairs in the same extra call to reconstruct those JSON entries.
     No extra model generation, losses, or optimizer updates are introduced.
+
+    Pass aux_fields={} for the single-prompt model (pC): it has no A2/B stages,
+    so only the Prompt C fields are scored.
     """
     result = dict(engine.compute(accumulator))
     existing = getattr(engine, 'reference_metrics', None)
@@ -137,7 +140,7 @@ def compute_all_generation_metrics(engine, accumulator: FourFieldValidationAccum
                     for ref in accumulator.reference_keys}
     candidates, references, requests, ranges = [], [], [], {}
     active_samples = {}
-    for field, (_, prefix) in AUX_FIELDS.items():
+    for field, (_, prefix) in aux_fields.items():
         samples = [sample for sample in accumulator.optional_samples[field].values() if sample.references]
         active_samples[field] = samples
         for index, sample in enumerate(samples):
@@ -178,7 +181,7 @@ def compute_all_generation_metrics(engine, accumulator: FourFieldValidationAccum
             value = scores[metric][index]
             row[prefix + '_' + metric] = None if value is None else float(value)
         row[prefix + '_bleu'] = float(bleu.sentence_score(candidates[index], [references[index]]).score)
-    for field, (_, prefix) in AUX_FIELDS.items():
+    for field, (_, prefix) in aux_fields.items():
         samples = active_samples[field]
         count = sum(len(sample.references) for sample in samples)
         result[prefix + '_generation_unique_inputs'] = len(samples)
@@ -211,9 +214,11 @@ def compute_all_generation_metrics(engine, accumulator: FourFieldValidationAccum
     return result, by_reference
 
 
-def print_all_validation_metrics(values, epoch: int) -> None:
+def print_all_validation_metrics(values, epoch: int, include_gesture: bool = True) -> None:
     """Keep the original C table, then print both gesture fields identically."""
     print_validation_metrics(values, epoch)
+    if not include_gesture:
+        return  # Single-prompt model: no gesture description/meaning stages.
     print('\nGesture generation metrics (best/mean over available references)', flush=True)
     print(f'{"Metric":<23} {"Desc best":>12} {"Desc mean":>12} {"Meaning best":>12} {"Meaning mean":>12}', flush=True)
     def show(value):
@@ -667,6 +672,9 @@ def field_ce(logits, labels, mask, eligible):
 
 def compute_auxiliary_losses(vlm, rgb, transcripts, packets, truths, args, *, c_prepared, c_outputs):
     totals, values, statuses = {}, {}, {}
+    if not hierarchy_model(vlm):
+        # Single-prompt model (pC): there are no A2/B stages to supervise.
+        return totals, values, statuses
     for field, (_, prefix) in AUX_FIELDS.items():
         eligible, status = eligible_auxiliary(packets, truths[field], field)
         statuses[field] = status
@@ -726,6 +734,8 @@ def run_epoch(*, loader, selector, vlm, loss_calculator, args, device, dtype,
               metric_accumulator: ValidationAccumulator | None = None,
               response_records: list | None = None) -> dict:
     training = optimizer is not None
+    # Gesture description/meaning (A2/B) only exist for the hierarchical model.
+    aux_fields = AUX_FIELDS if hierarchy_model(vlm) else {}
     if training and metric_accumulator is not None:
         raise ValueError('Generation metrics are collected only in validation')
     selector.train(training)
@@ -778,7 +788,7 @@ def run_epoch(*, loader, selector, vlm, loss_calculator, args, device, dtype,
                         vlm, chosen.selected_rgb, batch['transcript'], packets, truths, args,
                         c_prepared=prepared, c_outputs=outputs)
                     auxiliary_total = loss_terms['loss'].new_zeros(())
-                    for field, (_, prefix) in AUX_FIELDS.items():
+                    for field, (_, prefix) in aux_fields.items():
                         weight = getattr(args, prefix + '_loss_weight', 1.0)
                         if auxiliary[field] is not None:
                             auxiliary_total = auxiliary_total + weight * auxiliary[field]
@@ -814,7 +824,7 @@ def run_epoch(*, loader, selector, vlm, loss_calculator, args, device, dtype,
                     sums[key] += float(value.detach()) * n
                 sums['valid_json_rate'] += sum(row.valid_json for row in generated)
                 sums['complete_fields_rate'] += sum(not row.missing_fields for row in generated)
-                for field, (_, prefix) in AUX_FIELDS.items():
+                for field, (_, prefix) in aux_fields.items():
                     for value in aux_values[field]:
                         if value is not None:
                             aux_sums[prefix] += value
@@ -829,7 +839,7 @@ def run_epoch(*, loader, selector, vlm, loss_calculator, args, device, dtype,
                     losses['response_loss'] = losses['c_response_loss']
                     losses['auxiliary_response_loss'] = 0.0
                     statuses = {}
-                    for field, (_, prefix) in AUX_FIELDS.items():
+                    for field, (_, prefix) in aux_fields.items():
                         pred[field] = packets[i].fields.get(field)
                         gt[field] = truths[field][i]
                         value = aux_values[field][i]
@@ -880,7 +890,7 @@ def run_epoch(*, loader, selector, vlm, loss_calculator, args, device, dtype,
               'inference_time_avg_sec': inference_time_avg}
     # Always emit the same keys, even when a field is absent for an entire epoch,
     # so metrics.append_epoch_metrics retains its fixed CSV schema.
-    for _, (_, prefix) in AUX_FIELDS.items():
+    for _, (_, prefix) in aux_fields.items():
         count = aux_counts[prefix]
         result[prefix + '_ce'] = aux_sums[prefix] / count if count else None
         result[prefix + '_supervised_examples'] = count
@@ -907,7 +917,8 @@ def save_checkpoint(path: Path, selector, vlm, optimizer, scheduler, scaler,
     write_json(path / 'config.json', {'epoch': epoch, 'metrics': metrics,
                                       'output_fields': (PROMPT_FIELDS if hierarchy_model(vlm)
                                                        else list(getattr(vlm, 'output_fields', EXPECTED_FIELDS))),
-                                      'supervised_optional_fields': list(AUX_FIELDS), 'arguments': vars(args)})
+                                      'supervised_optional_fields': list(AUX_FIELDS) if hierarchy_model(vlm) else [],
+                                      'arguments': vars(args)})
 
 
 def save_validation_responses(output_dir: Path, phase: str, records) -> Path:
@@ -1024,13 +1035,17 @@ def train(args, *, injected_model=None, injected_processor=None, injected_metric
     last_scored_responses = None
     history_path = args.output_dir / 'metrics.jsonl'
     print('Collecting validation responses from the untrained model...', flush=True)
-    first_accumulator, first_responses = FourFieldValidationAccumulator(), []
+    hierarchical = hierarchy_model(vlm)
+    aux_fields = AUX_FIELDS if hierarchical else {}
+    accumulator_class = FourFieldValidationAccumulator if hierarchical else ValidationAccumulator
+    print(f'Prompt mode: {"hierarchical (A1, A2, B, C)" if hierarchical else "single prompt (C only)"}', flush=True)
+    first_accumulator, first_responses = accumulator_class(), []
     run_epoch(loader=val_loader, split='untrained_val', metric_accumulator=first_accumulator,
               response_records=first_responses, selector=selector, vlm=vlm,
               loss_calculator=loss_calculator, args=args, device=device, dtype=dtype, epoch=0)
     print('Scoring untrained validation responses...', flush=True)
-    first_metrics, first_reference_metrics = compute_all_generation_metrics(metric_engine, first_accumulator)
-    print_all_validation_metrics(first_metrics, 0)
+    first_metrics, first_reference_metrics = compute_all_generation_metrics(metric_engine, first_accumulator, aux_fields)
+    print_all_validation_metrics(first_metrics, 0, include_gesture=hierarchical)
     attach_sample_metrics(first_responses, first_reference_metrics)
     first_path = save_validation_responses(args.output_dir, 'first', first_responses)
     print(f'Saved {len(first_responses)} untrained validation responses to {first_path}', flush=True)
@@ -1043,15 +1058,15 @@ def train(args, *, injected_model=None, injected_processor=None, injected_metric
         # Always score on the final scheduled epoch; also score when this epoch may trigger early stop.
         may_stop = epochs_without_improvement >= max(0, args.patience - 1)
         score_generation_metrics = (epoch % args.metrics_every == 0) or (epoch == args.epochs) or may_stop
-        val_accumulator = FourFieldValidationAccumulator() if score_generation_metrics else None
+        val_accumulator = accumulator_class() if score_generation_metrics else None
         response_records = [] if score_generation_metrics else None
         val_metrics = run_epoch(loader=val_loader, split='val', metric_accumulator=val_accumulator,
                                 predictions_path=args.output_dir / f'epoch_{epoch:04d}_val.jsonl',
                                 response_records=response_records, **shared)
         if score_generation_metrics:
             print(f'Scoring validation generation metrics (epoch {epoch})...', flush=True)
-            generation_metrics, reference_metrics = compute_all_generation_metrics(metric_engine, val_accumulator)
-            print_all_validation_metrics(generation_metrics, epoch)
+            generation_metrics, reference_metrics = compute_all_generation_metrics(metric_engine, val_accumulator, aux_fields)
+            print_all_validation_metrics(generation_metrics, epoch, include_gesture=hierarchical)
             last_scored_responses = (response_records, reference_metrics)
             val_metrics.update(generation_metrics)
         else:

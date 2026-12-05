@@ -264,8 +264,11 @@ class QwenIntentModel(nn.Module):
                 # AutoProcessor may resolve the video processor; force the image InstructBLIP processor.
                 processor = InstructBlipProcessor.from_pretrained(hf_name, local_files_only=local_files_only)
                 # Vicuna tokenizer has no chat_template; install one so apply_chat_template works.
+                # Start with BOS: prompts are tokenized with add_special_tokens=False, and
+                # Llama/Vicuna degenerates (repeats, never emits EOS) without <s>.
                 if not getattr(processor.tokenizer, "chat_template", None):
                     processor.tokenizer.chat_template = (
+                        "{{ bos_token }}"
                         "{% for message in messages %}"
                         "{% if message['role'] == 'user' %}USER: {{ message['content'] }}\n"
                         "{% elif message['role'] == 'assistant' %}ASSISTANT: {{ message['content'] }}{{ eos_token }}"
@@ -711,9 +714,10 @@ class QwenIntentModel(nn.Module):
             use_cache=True,
             pad_token_id=pad_token_id,
         )
-        if generated.shape[1] <= input_ids.shape[1]:
-            return torch.cat((input_ids, generated), dim=1)
-        return generated
+        # generate() with inputs_embeds (no input_ids) returns only the new tokens.
+        # Always prepend the prompt ids so callers can slice off the prompt; the old
+        # length check cut off the start of any answer longer than the prompt.
+        return torch.cat((input_ids, generated), dim=1)
 
     def forward(self, **model_inputs):
         """Return Qwen outputs (including differentiable logits), without loss."""
