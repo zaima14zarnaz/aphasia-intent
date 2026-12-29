@@ -39,6 +39,8 @@ The CSV has one row per clip: rater, clip, transcript, the three model texts, th
 - **Transcripts:** `../intent-annotator/data/clips.json`.
 - **Videos:** `neural2/control/annotations/intent/video_clips`.
 
+The model's gesture movement description is also shown when the response file has one.
+
 Clips are ordered from highest to lowest agreement with the SLP reference answers: the mean ROUGE-1 F1 over all references and the gesture meaning, intent and reasoning texts. The script prints the scores.
 
 Reference answers and agreement scores are never copied into the site. Use `--responses`, `--transcripts` or `--videos` for other files. A clip's ID changes when the model's text changes, so old ratings never attach to new text; export answers before switching.

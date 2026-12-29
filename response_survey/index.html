@@ -5,46 +5,8 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="description" content="Rate AI-generated descriptions of gestures in video clips.">
   <title>Response Survey</title>
-  <link rel="stylesheet" href="assets/styles.css">
-  <style>
-    /* Grouped model response + compact 1-5 ratings. Scoped to the survey form. */
-    #survey-form .response-box { margin: 0 0 1rem; padding: 1rem 1.15rem; background: #f4f6f6; border-left: 3px solid #bccfcb; }
-    #survey-form .response-box p { margin: 0; line-height: 1.5; }
-    #survey-form .response-label { display: block; font-size: .8rem; font-weight: 600; color: #5b6770; }
-    #survey-form .response-intent { font-size: 1.1rem; font-weight: 600; }
-    #survey-form .response-evidence { margin-top: .8rem; padding-top: .8rem; border-top: 1px solid #d9e0df; display: grid; gap: .65rem; }
-
-    #survey-form .rating-list .rating { display: flow-root; min-width: 0; margin: 0; padding: .55rem 0; border: 0; }
-    #survey-form .rating-list .rating + .rating { border-top: 1px solid #e6ebea; }
-    #survey-form .rating-list legend { float: left; width: 11.5rem; margin: 0; padding: 0; line-height: 2.25rem; font-size: .95rem; font-weight: 600; }
-    #survey-form .rating-list .scale { margin-left: 11.5rem; }
-
-    /* These apply only once the script at the end of the page has tagged a scale. */
-    #survey-form .scale[data-compact] { position: relative; display: grid; grid-template-columns: repeat(5, 2.25rem); gap: .25rem; min-height: 2.25rem; }
-    #survey-form [data-option] { position: static; display: flex; align-items: center; justify-content: center; box-sizing: border-box; width: 2.25rem; height: 2.25rem; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 1px solid #aebbb8; border-radius: .4rem; background: #fff; color: #1f2d3a; cursor: pointer; }
-    #survey-form [data-option] :not(input):not(.scale-word) { position: static; display: flex; align-items: center; justify-content: center; min-width: 0; min-height: 0; margin: 0; padding: 0; border: 0; background: none; box-shadow: none; color: inherit; font-size: .95rem; line-height: 1; }
-    #survey-form [data-option] label { width: 100%; height: 100%; cursor: pointer; }
-    #survey-form [data-option] input { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; opacity: 0; pointer-events: none; }
-    #survey-form [data-option]:hover { border-color: #2f6b5f; background: #edf3f1; }
-    #survey-form [data-option]:is(:has(input:checked), [aria-checked="true"], [aria-pressed="true"]) { border-color: #2f6b5f; background: #2f6b5f; color: #fff; }
-    #survey-form [data-option]:is(:focus-visible, :has(:focus-visible)) { outline: 3px solid #8fb8ae; outline-offset: 1px; }
-
-    /* Wording beside the buttons: the two ends by default, else the hovered or chosen option. */
-    #survey-form .scale[data-compact]::after,
-    #survey-form [data-option] .scale-word { position: absolute; left: 13rem; right: 0; top: 0; height: 2.25rem; display: flex; align-items: center; font-size: .8rem; font-weight: 400; line-height: 1.3; text-align: left; color: #5b6770; pointer-events: none; }
-    #survey-form .scale[data-compact]::after { content: attr(data-ends); white-space: pre-line; }
-    #survey-form [data-option] .scale-word { opacity: 0; color: #1f2d3a; font-weight: 600; }
-    #survey-form [data-option]:is(:has(input:checked), [aria-checked="true"], [aria-pressed="true"]) .scale-word { opacity: 1; }
-    #survey-form .scale:has([data-option]:hover) [data-option]:not(:hover) .scale-word { opacity: 0; }
-    #survey-form [data-option]:hover .scale-word { opacity: 1; }
-    #survey-form .scale[data-compact]:has([data-option]:hover, input:checked, [aria-checked="true"], [aria-pressed="true"])::after { content: none; }
-
-    @media (max-width: 560px) {
-      #survey-form .rating-list legend { width: 100%; line-height: 1.5; margin-bottom: .3rem; }
-      #survey-form .rating-list .scale { clear: both; margin-left: 0; }
-    }
-  </style>
-  <script type="module" src="assets/app.js"></script>
+  <link rel="stylesheet" href="assets/styles.css?v=2">
+  <script type="module" src="assets/app.js?v=2"></script>
 </head>
 <body>
   <a class="skip-link" href="#auth-email">Skip to sign in</a>
@@ -127,9 +89,10 @@
           <section class="panel annotation-panel" aria-labelledby="survey-title"><div class="annotation-header"><p class="eyebrow">YOUR EVALUATION</p><h3 id="survey-title">Rate the AI model's analysis</h3><p>Watch the clip and read the transcript first. Then rate what the AI model wrote about the participant's gesture.</p></div>
             <form id="survey-form" novalidate>
               <section class="question"><h4 class="question-title"><span class="field-number">01</span>Model Response Quality Assessment <span class="required-text">Required</span></h4>
-                <div class="response-box">
+                <div class="prediction">
                   <p class="response-intent"><span class="response-label">Communicative intent</span><span id="communicative_intent"></span></p>
                   <div class="response-evidence">
+                    <p id="gesture_movement_row" hidden><span class="response-label">Gesture movement</span><span id="gesture_movement"></span></p>
                     <p><span class="response-label">Gesture meaning</span><span id="gesture_meaning"></span></p>
                     <p><span class="response-label">Reasoning for intent</span><span id="reasoning"></span></p>
                   </div>
@@ -158,45 +121,5 @@
     </main>
     <footer class="site-footer"><span>Response Survey · SLP evaluation</span><span>Saved on this device · Export your responses when finished</span></footer>
   </div>
-
-  <script>
-    // Shrinks the 1-5 options that app.js puts in each .scale. It only wraps their text
-    // (number vs. wording) for styling; inputs, values and events are left alone.
-    // If a scale's markup isn't recognised, it keeps its original look.
-    (() => {
-      const compact = (scale) => {
-        const options = [...scale.children];
-        if (options.length !== 5 || options.every((o) => o.hasAttribute('data-option'))) return;
-        const clickable = (o) => o.matches('label, button, [role="radio"]') || o.querySelector('label');
-        const texts = options.map((o) => o.textContent.trim().replace(/\s+/g, ' ').match(/^([1-5])\s*(.*)$/));
-        if (!options.every(clickable) || !texts.every((t, i) => t && Number(t[1]) === i + 1)) return;
-
-        options.forEach((option) => {
-          const walker = document.createTreeWalker(option, NodeFilter.SHOW_TEXT);
-          const nodes = [];
-          while (walker.nextNode()) if (walker.currentNode.data.trim()) nodes.push(walker.currentNode);
-          nodes.forEach((node, i) => {
-            const [, number, words] = node.data.trim().match(i === 0 ? /^([1-5]?)\s*([^]*)$/ : /^()([^]*)$/);
-            const parts = [];
-            for (const [text, name] of [[number, 'scale-number'], [words, 'scale-word']]) {
-              if (!text) continue;
-              const span = document.createElement('span');
-              span.className = name;
-              span.textContent = text;
-              parts.push(span);
-            }
-            node.replaceWith(...parts);
-          });
-          option.setAttribute('data-option', '');
-        });
-        scale.dataset.ends = `1 = ${texts[0][2]}\n5 = ${texts[4][2]}`;
-        scale.setAttribute('data-compact', '');
-      };
-      document.querySelectorAll('#survey-form .scale').forEach((scale) => {
-        new MutationObserver(() => compact(scale)).observe(scale, { childList: true });
-        compact(scale);
-      });
-    })();
-  </script>
 </body>
 </html>

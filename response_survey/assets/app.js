@@ -1,6 +1,6 @@
 import {APP, RATINGS, RATING_KEYS, emptyResponse, missingRatings, hasStarted, cleanResponse, toCSV, parseImport} from './model.mjs';
 import {createAccount, signIn, signOut, getSession, responseStorageKey, isValidEmail, isValidPassword} from './auth.mjs';
- 
+
 const $ = id => document.getElementById(id);
 let clips = [], index = 0;
 let responses = new Map(), storageBlocked = false;
@@ -9,18 +9,18 @@ let session = null;
 let authMode = 'create';
 let workspaceReady = false;
 const video = $('video');
- 
+
 function notice(message) { $('notice').textContent = message; $('notice').hidden = !message; }
 function current() { return clips[index]; }
 function responseFor(id = current()?.id) { return responses.get(id) || emptyResponse(); }
 function storageKey() { return responseStorageKey(session.email); }
 function raterId() { return session?.email || ''; }
- 
+
 function showAuthError(message) {
   $('auth-error').textContent = message;
   $('auth-error').hidden = !message;
 }
- 
+
 function setAuthMode(mode) {
   authMode = mode;
   const creating = mode === 'create';
@@ -38,21 +38,21 @@ function setAuthMode(mode) {
   document.querySelector('.skip-link').setAttribute('href', '#auth-email');
   showAuthError('');
 }
- 
+
 function showAuthScreen() {
   $('auth-screen').hidden = false;
   $('app-shell').hidden = true;
   setAuthMode(authMode);
   $('auth-email').focus();
 }
- 
+
 function showWorkspace() {
   $('auth-screen').hidden = true;
   $('app-shell').hidden = false;
   $('account-email').textContent = session.email;
   document.querySelector('#app-shell .skip-link')?.focus({preventScroll: true});
 }
- 
+
 function restore() {
   responses = new Map();
   storageBlocked = false;
@@ -76,7 +76,7 @@ function restore() {
     document.body.classList.add('storage-error');
   }
 }
- 
+
 function persist() {
   if (!session) return false;
   if (storageBlocked) { notice(storageMessage); return false; }
@@ -96,7 +96,7 @@ function persist() {
     return false;
   }
 }
- 
+
 function buildScales() {
   for (const [key, {labels}] of Object.entries(RATINGS)) {
     // Shown beside the buttons until a rating is hovered or chosen.
@@ -113,7 +113,7 @@ function buildScales() {
     }));
   }
 }
- 
+
 function buildTabs() {
   $('clip-tabs').replaceChildren();
   clips.forEach((clip, i) => {
@@ -135,7 +135,7 @@ function buildTabs() {
     $('clip-tabs').append(button);
   });
 }
- 
+
 function updateProgress() {
   const total = clips.length;
   const count = clips.filter(clip => responseFor(clip.id).completed).length;
@@ -159,7 +159,7 @@ function updateProgress() {
   const left = missingRatings(saved).length;
   $('completion-help').textContent = left ? `${left} of ${RATING_KEYS.length} ratings left. Answers save automatically.` : 'All ratings given. This clip is complete, and you can still change your answers.';
 }
- 
+
 function saveForm() {
   if (!current()) return;
   const saved = responseFor();
@@ -173,13 +173,13 @@ function saveForm() {
     notice('All clips are complete. Export your responses from “Survey responses” above.');
   }
 }
- 
+
 function showVideoMessage(title, text) {
   $('video-message-title').textContent = title;
   $('video-message-text').textContent = text;
   $('video-message').hidden = false;
 }
- 
+
 function selectClip(target, focus = false) {
   if (target < 0 || target >= clips.length) return;
   video.pause(); index = target;
@@ -208,9 +208,9 @@ function selectClip(target, focus = false) {
   const tabs = $('clip-tabs');
   if (tab.offsetLeft < tabs.scrollLeft || tab.offsetLeft + tab.offsetWidth > tabs.scrollLeft + tabs.clientWidth) tabs.scrollLeft = tab.offsetLeft - tabs.offsetLeft;
 }
- 
+
 function setClips(next) { clips = next; index = 0; buildTabs(); if (clips.length) selectClip(0); else { $('clip-panel').hidden = true; updateProgress(); } }
- 
+
 function normalizeManifest(manifest) {
   if (!Array.isArray(manifest.clips)) throw new Error('data/clips.json must contain a clips array.');
   const ids = new Set();
@@ -228,11 +228,11 @@ function normalizeManifest(manifest) {
     return {...clip, src, title: typeof clip.title === 'string' ? clip.title : `Clip ${i + 1}`, filename: typeof clip.filename === 'string' ? clip.filename : clip.id};
   });
 }
- 
+
 function exportPayload() {
   return {app: APP, schema_version: 1, rater_id: raterId(), exported_at: new Date().toISOString(), responses: clips.map(clip => ({clip, response: responseFor(clip.id)}))};
 }
- 
+
 function download(content, extension, mime) {
   if (!clips.length) { notice('Load a clip set before exporting.'); return; }
   const blobURL = URL.createObjectURL(new Blob([content], {type: mime}));
@@ -244,7 +244,7 @@ function download(content, extension, mime) {
   document.querySelector('.export-menu').open = false;
   notice('Export downloaded. Keep the JSON file as a backup; send the CSV or JSON file to the study coordinator.');
 }
- 
+
 async function loadClips() {
   try {
     const response = await fetch('data/clips.json', {cache: 'no-store'});
@@ -258,7 +258,7 @@ async function loadClips() {
     notice('Could not load the clip list: ' + error.message + ' Run this site through an HTTP server, rather than opening index.html directly.');
   }
 }
- 
+
 function bindWorkspace() {
   if (workspaceReady) return;
   workspaceReady = true;
@@ -276,7 +276,7 @@ function bindWorkspace() {
   video.addEventListener('loadedmetadata', () => { $('video-message').hidden = true; video.playbackRate = Number($('playback-speed').value); });
   // Answers save as they are given; pressing Enter must not reload the page.
   $('survey-form').addEventListener('submit', event => event.preventDefault());
- 
+
   $('export-json').addEventListener('click', () => download(JSON.stringify(exportPayload(), null, 2), 'json', 'application/json'));
   $('export-csv').addEventListener('click', () => { const payload = exportPayload(); download(toCSV(payload.responses, payload.rater_id), 'csv', 'text/csv;charset=utf-8'); });
   $('import-json').addEventListener('change', async event => {
@@ -311,7 +311,7 @@ function bindWorkspace() {
     showAuthScreen();
   });
 }
- 
+
 async function enterWorkspace(nextSession) {
   session = nextSession;
   bindWorkspace();
@@ -319,7 +319,7 @@ async function enterWorkspace(nextSession) {
   showWorkspace();
   await loadClips();
 }
- 
+
 $('auth-tab-create').addEventListener('click', () => setAuthMode('create'));
 $('auth-tab-signin').addEventListener('click', () => setAuthMode('signin'));
 $('auth-form').addEventListener('submit', async event => {
@@ -348,7 +348,7 @@ $('auth-form').addEventListener('submit', async event => {
     $('auth-submit').disabled = false;
   }
 });
- 
+
 const existing = getSession();
 if (existing) {
   $('auth-screen').hidden = true;
@@ -356,4 +356,3 @@ if (existing) {
 } else {
   showAuthScreen();
 }
- 

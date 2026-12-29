@@ -45,6 +45,12 @@ class PrepareTest(unittest.TestCase):
     def test_id_changes_with_the_prediction(self):
         self.assertNotEqual(self.run_prepare([row(2)])[0]['id'], self.run_prepare([row(2, 'New')])[0]['id'])
 
+    def test_movement_description_is_optional(self):
+        self.assertNotIn('gesture_movement', self.run_prepare([row(2)])[0]['prediction'])
+        moving = row(2)
+        moving['pred_response']['gesture movement description'] = 'Flips one hand.'
+        self.assertEqual(self.run_prepare([moving])[0]['prediction']['gesture_movement'], 'Flips one hand.')
+
     def test_problems_stop_before_writing(self):
         for rows, placeholder in (([row(2), row(2, 'Different')], False), ([row(3)], False), ([row(2, ' ')], False), ([row(2)], True), ([], False)):
             with self.assertRaises(ValueError):

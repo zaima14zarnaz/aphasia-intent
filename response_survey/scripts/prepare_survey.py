@@ -23,6 +23,8 @@ DEFAULT_RESPONSES = DATA / 'ckpts/runs/hierarchical_pose_qwen3/final_val_set_res
 DEFAULT_TRANSCRIPTS = ROOT.parent / 'intent-annotator/data/clips.json'
 DEFAULT_VIDEOS = DATA / 'neural2/control/annotations/intent/video_clips'
 FIELDS = {'gesture_meaning': 'gesture meaning', 'communicative_intent': 'communicative intent', 'reasoning': 'reasoning'}
+# Shown to raters when the model produced it, but not required.
+OPTIONAL_FIELDS = {'gesture_movement': 'gesture movement description'}
 AGREEMENT_METRICS = ('gesture_meaning_rouge1_f1', 'intent_rouge1_f1', 'reasoning_rouge1_f1')
 
 
@@ -37,6 +39,10 @@ def load_predictions(path):
         empty = [name for name, text in prediction.items() if not text]
         if empty:
             raise ValueError(f'Empty prediction for {key}: {", ".join(empty)}')
+        for name, source in OPTIONAL_FIELDS.items():
+            text = str(row['pred_response'].get(source) or '').strip()
+            if text:
+                prediction[name] = text
         if predictions.setdefault(key, prediction) != prediction:
             raise ValueError(f'Different predictions for the same gesture: {key}')
         values = [row['metrics'][name] for name in AGREEMENT_METRICS]
