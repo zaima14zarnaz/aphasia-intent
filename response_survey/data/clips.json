@@ -1,0 +1,135 @@
+{
+  "schema_version": 1,
+  "clips": [
+    {
+      "id": "90-1_2_EN.mp4#260b7750",
+      "title": "Clip 01",
+      "filename": "90-1_2_EN.mp4",
+      "gesture_index": 2,
+      "src": "videos/90-1_2_EN.mp4",
+      "transcript": "Participant: <flip the bread> [gesture] flip the bread .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts flipping something.",
+        "communicative_intent": "The participant is trying to communicate the flipping of the bread.",
+        "reasoning": "The gesture helps to convey the flipping of the bread."
+      }
+    },
+    {
+      "id": "90-1_6_EN.mp4#40e3e577",
+      "title": "Clip 02",
+      "filename": "90-1_6_EN.mp4",
+      "gesture_index": 6,
+      "src": "videos/90-1_6_EN.mp4",
+      "transcript": "Participant: other hand side the bread .\nParticipant: spread [gesture] spread the peanut butter .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts spreading something onto something else.",
+        "communicative_intent": "The participant is trying to communicate the spreading of peanut butter onto bread.",
+        "reasoning": "The gesture helps to convey the spreading of peanut butter onto bread."
+      }
+    },
+    {
+      "id": "90-1_1_EN.mp4#c738cfd0",
+      "title": "Clip 03",
+      "filename": "90-1_1_EN.mp4",
+      "gesture_index": 1,
+      "src": "videos/90-1_1_EN.mp4",
+      "transcript": "Participant: <grab grab> [gesture] grab the bread .",
+      "prediction": {
+        "gesture_meaning": "The participant is trying to communicate the act of grabbing something.",
+        "communicative_intent": "The participant is trying to communicate the act of grabbing something.",
+        "reasoning": "The gesture of grabbing matches the words \"grab\"."
+      }
+    },
+    {
+      "id": "90-1_8_REF.mp4#5d23a532",
+      "title": "Clip 04",
+      "filename": "90-1_8_REF.mp4",
+      "gesture_index": 8,
+      "src": "videos/90-1_8_REF.mp4",
+      "transcript": "Participant: [uh] [uh] next [uh] <I scoop> [gesture] I scoop [uh] in [gesture] in &+d [gesture] in <the in the in> [gesture] the in\nthe laundry [uh] washer [//] dryer [//] washer [//] in the washer .\nParticipant: [uh] pour [uh] the liquid or detergent .",
+      "prediction": {
+        "gesture_meaning": "The participant is trying to convey the size of a laundry load.",
+        "communicative_intent": "The participant is trying to communicate the action of scooping laundry detergent into the washer.",
+        "reasoning": "The gesture of the hand helps to convey the action of scooping laundry detergent into the washer."
+      }
+    },
+    {
+      "id": "90-1_5_EN.mp4#2e489df4",
+      "title": "Clip 05",
+      "filename": "90-1_5_EN.mp4",
+      "gesture_index": 5,
+      "src": "videos/90-1_5_EN.mp4",
+      "transcript": "Participant: and half [uh] slices [uh] on the other .\nParticipant: and <spread spread> [gesture] spread the jelly .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts spreading something onto something else.",
+        "communicative_intent": "The participant is trying to convey the action of spreading something onto something else.",
+        "reasoning": "The gesture helps to convey the action of spreading something onto something else."
+      }
+    },
+    {
+      "id": "90-1_11_HA.mp4#5d23a532",
+      "title": "Clip 06",
+      "filename": "90-1_11_HA.mp4",
+      "gesture_index": 11,
+      "src": "videos/90-1_11_HA.mp4",
+      "transcript": "Participant: [uh] [uh] next [uh] <I scoop> [gesture] I scoop [uh] in [gesture] in &+d [gesture] in <the in the in> [gesture] the in\nthe laundry [uh] washer [//] dryer [//] washer [//] in the washer .\nParticipant: [uh] pour [uh] the liquid or detergent .",
+      "prediction": {
+        "gesture_meaning": "The participant is trying to convey the size of a laundry load.",
+        "communicative_intent": "The participant is trying to communicate the action of scooping laundry detergent into the washer.",
+        "reasoning": "The gesture of the hand helps to convey the action of scooping laundry detergent into the washer."
+      }
+    },
+    {
+      "id": "90-1_14_EN.mp4#d90f93af",
+      "title": "Clip 07",
+      "filename": "90-1_14_EN.mp4",
+      "gesture_index": 14,
+      "src": "videos/90-1_14_EN.mp4",
+      "transcript": "Participant: yeah pour the detergent .\nParticipant: and <click [uh] well> [gesture] [uh] click [//] [uh] well turn <the power> [gesture] <the power on> [gesture] the\npower on .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts the movement of a washing machine.",
+        "communicative_intent": "The participant is trying to communicate the action of turning the power on.",
+        "reasoning": "The gesture helps to convey the action of turning the power on."
+      }
+    },
+    {
+      "id": "90-1_4_EN.mp4#80850beb",
+      "title": "Clip 08",
+      "filename": "90-1_4_EN.mp4",
+      "gesture_index": 4,
+      "src": "videos/90-1_4_EN.mp4",
+      "transcript": "Participant: <flip the bread> [gesture] flip the bread .\nParticipant: and half [uh] slices [uh] on the other .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts flipping something.",
+        "communicative_intent": "The participant is trying to convey the flipping of the bread, and then the placement of the other ingredients.",
+        "reasoning": "The gesture of flipping the bread helps convey the flipping of the bread. The gesture of the hand moving from one side to the other helps convey the placement of the other ingredients."
+      }
+    },
+    {
+      "id": "90-1_21_EN.mp4#d3caa9ad",
+      "title": "Clip 09",
+      "filename": "90-1_21_EN.mp4",
+      "gesture_index": 21,
+      "src": "videos/90-1_21_EN.mp4",
+      "transcript": "Participant: and [uh] [uh] [uh] so I carried up steps [uh] and hang [gesture] hang <my closet> [gesture] my closet\n.",
+      "prediction": {
+        "gesture_meaning": "The participant is trying to convey the size of the object.",
+        "communicative_intent": "The participant is trying to convey the size of the object.",
+        "reasoning": "The gesture is a good representation of the size of the object."
+      }
+    },
+    {
+      "id": "90-1_7_EN.mp4#81f97a2f",
+      "title": "Clip 10",
+      "filename": "90-1_7_EN.mp4",
+      "gesture_index": 7,
+      "src": "videos/90-1_7_EN.mp4",
+      "transcript": "Participant: [uh] [uh] next [uh] <I scoop> [gesture] I scoop [uh] in [gesture] in &+d [gesture] in <the in the in> [gesture] the in\nthe laundry [uh] washer [//] dryer [//] washer [//] in the washer .",
+      "prediction": {
+        "gesture_meaning": "The gesture likely depicts the movement of a laundry machine.",
+        "communicative_intent": "The participant is trying to communicate the act of putting laundry into a washer.",
+        "reasoning": "The gestures help to convey the act of putting laundry into a washer."
+      }
+    }
+  ]
+}

@@ -1,0 +1,8 @@
+# Participant videos and survey exports stay out of Git by default.
+/videos/
+/dist/
+survey-responses_*.json
+survey-responses_*.csv
+__pycache__/
+*.pyc
+.DS_Store

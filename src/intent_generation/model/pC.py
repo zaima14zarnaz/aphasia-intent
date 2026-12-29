@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -208,7 +209,8 @@ class QwenIntentModel(nn.Module):
                  lora_dropout: float = 0.05, model: nn.Module | None = None,
                  processor: Any | None = None, local_files_only: bool = False,
                  output_fields: Sequence[str] = JSON_FIELDS,
-                 lvlm_model: str = "qwen2.5-vl-7b"):
+                 lvlm_model: str = "qwen2.5-vl-7b",
+                 gemma_max_soft_tokens: int | None = None):
         super().__init__()
         self.lvlm_model = lvlm_model  # NEW: store LVLM name for later if/else
         if training_mode != "lora":
@@ -340,7 +342,15 @@ class QwenIntentModel(nn.Module):
             self.image_suffix = self.processor.end_image_token
         elif self.lvlm_model == "gemma-4-12b":  # NEW: Gemma-4 aspect-ratio-preserving patches
             self.patch_size = int(ip.patch_size)
-            self.max_soft_tokens = int(ip.max_soft_tokens)
+            # OOM fix: Gemma-4 upscales every frame to fill max_soft_tokens (default 280).
+            # A 224x224 frame becomes 768x768 -> 2304 vision patches and 256 LM tokens,
+            # i.e. 8 frames = ~2k image tokens (Qwen: 64/frame). 70 gives 384x384 ->
+            # 576 patches and 64 tokens/frame. Override with the kwarg or the
+            # GEMMA_MAX_SOFT_TOKENS env var (one of 70, 140, 280, 560, 1120).
+            soft = gemma_max_soft_tokens or os.environ.get("GEMMA_MAX_SOFT_TOKENS") or 70
+            self.max_soft_tokens = int(soft)
+            if self.max_soft_tokens not in (70, 140, 280, 560, 1120):
+                raise ValueError("gemma_max_soft_tokens must be one of 70, 140, 280, 560, 1120")
             self.pooling_kernel_size = int(ip.pooling_kernel_size)
             self.gemma_unified = "unified" in type(ip).__name__.lower()
             self.image_prefix = self.processor.boi_token
@@ -652,8 +662,22 @@ class QwenIntentModel(nn.Module):
                     overlaps = [max(0, min(end, hi) - max(start, lo)) for lo, hi in ranges]
                     owner = overlaps.index(max(overlaps)) if max(overlaps) > 0 else len(ranges) - 1
                     field_masks[self.output_fields[owner]][i, position] = True
-            field_masks = {field: mask.to(self.device) for field, mask in field_masks.items()}
         inputs = {"input_ids": ids.to(self.device), "attention_mask": attention.to(self.device)}  # NEW: image keys added per LVLM below
+        if labels is not None and self.lvlm_model == "gemma-4-12b":
+            # OOM fix: Gemma's vocab is 262k, so full logits over the ~2.5k-token
+            # image+prompt sequence are several GB (plus their backward). Only answer
+            # positions carry loss, and with left padding they sit at the end, so ask
+            # the model for the last `keep` positions only and trim labels/masks to
+            # match. keep includes the last prompt token, which predicts the first
+            # target token, so the shifted CE in train_rgb.py is unchanged.
+            first_target = min(ids.shape[1] - int(attention[i].sum()) + lengths[i] for i in range(b))
+            keep = ids.shape[1] - first_target + 1
+            if keep < ids.shape[1]:
+                inputs["logits_to_keep"] = keep
+                labels = labels[:, -keep:].contiguous()
+                field_masks = {field: mask[:, -keep:].contiguous() for field, mask in field_masks.items()}
+        if field_masks is not None:
+            field_masks = {field: mask.to(self.device) for field, mask in field_masks.items()}
         if self.lvlm_model in ("qwen2.5-vl-7b", "qwen3-vl-8b"):  # NEW: Qwen image inputs (original)
             inputs.update(pixel_values=pixels, image_grid_thw=grid)
             if self.use_mm_token_type_ids:  # NEW: 1 marks image tokens, needed by newer transformers
@@ -752,6 +776,10 @@ class QwenIntentModel(nn.Module):
                                                          clean_up_tokenization_spaces=False)
         finally:
             self.train(was_training)
+            if self.lvlm_model == "gemma-4-12b" and torch.cuda.is_available():
+                # OOM fix: release the generation KV cache before the teacher-forced
+                # training forward on the same images reuses that memory.
+                torch.cuda.empty_cache()
 
     def generate_json(self, rgb: Tensor, transcripts: Sequence[str], **kwargs) -> list[dict[str, str]]:
         """Return whole parsed objects, never individual fields or attributes.

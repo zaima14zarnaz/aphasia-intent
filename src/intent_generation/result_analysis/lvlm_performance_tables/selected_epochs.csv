@@ -1,0 +1,13 @@
+LVLM,Variant,Epoch,Selection score,Validation inputs,Metrics log
+Qwen2.5-VL-7B,Single,14,1.6612171371777853,10,/data/quantization/zaima/aphasiabank/ckpts/runs/single_qwen2.5/metrics.jsonl
+Qwen2.5-VL-7B,Hierarchical RGB,17,4.962121828397115,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_qwen2.5/metrics.jsonl
+Qwen2.5-VL-7B,Hierarchical Pose,17,4.893071285883585,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_qwen2.5/metrics.jsonl
+Qwen3-VL-8B,Single,12,1.6224869211514792,10,/data/quantization/zaima/aphasiabank/ckpts/runs/single_qwen3/metrics.jsonl
+Qwen3-VL-8B,Hierarchical RGB,15,4.925705138842265,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_qwen3/metrics.jsonl
+Qwen3-VL-8B,Hierarchical Pose,13,4.873122215270996,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_qwen3/metrics.jsonl
+Gemma-4-12B-it,Single,11,1.7207840124766032,10,/data/quantization/zaima/aphasiabank/ckpts/runs/single_gemma/metrics.jsonl
+Gemma-4-12B-it,Hierarchical RGB,12,5.006578803062439,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_gemma/metrics.jsonl
+Gemma-4-12B-it,Hierarchical Pose,10,4.950058754285177,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_gemma/metrics.jsonl
+InstructBLIP-Vicuna-7B,Single,11,1.5826081852118175,10,/data/quantization/zaima/aphasiabank/ckpts/runs/single_blip/metrics.jsonl
+InstructBLIP-Vicuna-7B,Hierarchical RGB,10,3.086219918727875,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_rgb_blip/metrics.jsonl
+InstructBLIP-Vicuna-7B,Hierarchical Pose,14,4.711563396453857,10,/data/quantization/zaima/aphasiabank/ckpts/runs/hierarchical_pose_blip/metrics.jsonl

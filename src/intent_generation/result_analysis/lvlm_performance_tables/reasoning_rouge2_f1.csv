@@ -1,0 +1,5 @@
+LVLM,Single,Hierarchical RGB,Hierarchical Pose
+Qwen3-VL-8B,0.1250,0.1242,0.0973
+Gemma-4-12B-it,0.0725,0.1118,0.1078
+InstructBLIP-Vicuna-7B,0.1358,0.1269,0.1095
+Qwen2.5-VL-7B,0.0918,0.1316,0.1105

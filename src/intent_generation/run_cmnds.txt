@@ -6,8 +6,8 @@ nohup python train_rgb.py \
     --bleurt-checkpoint /home/z/zaimazarnaz/research1/Aphasia/src/intent_generation/checkpoints/BLEURT-20 \
     --model-file model/pC.py \
     --prompts-file prompts/C.json \
-    --lvlm-model qwen3-vl-8b \
-    --output-dir /data/quantization/zaima/aphasiabank/ckpts/runs/single_qwen3/ > out.log 2>&1 &
+    --lvlm-model gemma-4-12b \
+    --output-dir /data/quantization/zaima/aphasiabank/ckpts/runs/single_gemma/ > out.log 2>&1 &
 
 # Run hierarchical prompt training (RGB frames passed to LVLM for prompt A2)
 nohup python train_rgb.py \
